@@ -97,4 +97,8 @@ style.textContent = `.erDiagram .row-rect-odd,
 window.document.head.appendChild(style);
 
 const { svg } = await mermaid.render("er-harness", source);
-console.log(svg);
+// Apply the same ER shape post-processing the app does (src/lib/er-shapes.ts).
+// Node 24 strips the TS types at import time, so the .ts module is the single
+// source of truth — no manual sync needed for this one.
+const { applyErShapeFixes } = await import("../src/lib/er-shapes.ts");
+console.log(applyErShapeFixes(svg));

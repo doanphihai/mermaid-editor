@@ -1,6 +1,7 @@
 /// Mermaid rendering helpers.
 import mermaid from "mermaid";
 import { ER_THEME_VARIABLES, ER_CSS } from "./er-theme";
+import { applyErShapeFixes } from "./er-shapes";
 
 let initialized = false;
 
@@ -44,7 +45,10 @@ export async function renderMermaid(
   try {
     const id = `mmd-${++counter}`;
     const { svg } = await mermaid.render(id, source);
-    el.innerHTML = svg;
+    // Post-process ER diagrams to match the reference renders: rounded entity
+    // corners + orthogonal relationship lines (plans/003). No-op for other
+    // diagram types.
+    el.innerHTML = applyErShapeFixes(svg);
     return null;
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
