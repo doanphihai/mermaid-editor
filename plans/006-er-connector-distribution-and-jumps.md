@@ -88,3 +88,38 @@ upward, a downward line hops rightward.
 - `node tools/er-render.mjs big.mmd` → inspect: fans spread, hops present.
 - `cargo test --lib`, `npm run build`.
 - Live CDP check on the running app with `big.mmd` open.
+
+## Arrowhead decision (markers vs LineHead symbols)
+
+The reference (`notes/big-er-rendered.svg`) draws cardinality glyphs as `<use>`
+references to `<defs>` LineHead symbols (`LineHeadERDOnlyOne2`,
+`LineHeadERDManySmall2`, `LineHeadERDZero2`, `LineHeadERDOneSmall2`), stroked
+`#333333` at width 2 with round caps/joins. mermaid instead emits `<marker>`
+elements (`er-onlyOne`, `er-zeroOrMore`, …) whose glyphs are visually
+equivalent line-art.
+
+Decision: keep mermaid's `<marker>` glyphs (no glyph surgery) and restyle them
+via ER_CSS:
+
+- `.erDiagram .marker { stroke-width: 2 !important; }` — mermaid's own rule is
+  `#mmd-N .marker { stroke-width:1 }`; the per-diagram id (specificity 1,1,0)
+  beats a static selector and changes per render, so `!important` is required.
+  The markers live inside `svg.erDiagram > defs`, so the `.erDiagram` scope
+  reaches them, and stroke-width/caps inherit from `.marker` to its inner path.
+- `.erDiagram .marker path { stroke-linecap: round; stroke-linejoin: round; }`
+  to match the reference's round-capped LineHead strokes.
+
+The same `!important` rationale applies to the `.relationshipLine`
+stroke-width: 2px rule added in this plan.
+
+## Verification results (final)
+
+- `npx vitest run`: 25/25 pass (13 er-shapes incl. distribution/hop
+  regressions).
+- `cargo test --lib`: 7/7 pass.
+- `npm run build`: ✓ built in 8.24s.
+- Headless `node tools/er-render.mjs big.mmd`: 19 relationship paths, 13
+  entity nodes, 16 hop arcs — topology matches `big.mmd`.
+- Live CDP on `big`: 19 relationship lines, line stroke-width 2px, marker
+  stroke-width 2px, round caps/joins, 14 hop arcs visible.
+- Committed as `3be195e`.
