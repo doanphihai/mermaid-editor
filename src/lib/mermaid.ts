@@ -1,5 +1,6 @@
 /// Mermaid rendering helpers.
 import mermaid from "mermaid";
+import { ER_THEME_VARIABLES, ER_CSS } from "./er-theme";
 
 let initialized = false;
 
@@ -9,7 +10,18 @@ function init() {
     startOnLoad: false,
     securityLevel: "loose",
     theme: "default",
+    // Grayscale theme variables so every diagram type (especially ER) matches
+    // the reference renders in screenshots/Rendering/. See plans/002.
+    themeVariables: ER_THEME_VARIABLES,
   });
+  // Structural overrides mermaid can't express via themeVariables (hides the
+  // default ER attribute-row separators). Injected once, scoped to .erDiagram.
+  if (!document.getElementById("mermaid-er-overrides")) {
+    const style = document.createElement("style");
+    style.id = "mermaid-er-overrides";
+    style.textContent = ER_CSS;
+    document.head.appendChild(style);
+  }
   initialized = true;
 }
 

@@ -5,6 +5,11 @@ This application is for building a mermaid editor.
 # Requirements
 Check screenshots folder for how to layout GUI
 
+# Rendering requirements
+ER diagrams
+- The rendered diagram should look exactly the screenshots/Rendering/
+- Check the html fragment in notes\ER-Render1\ as references
+
 # System prompt
 You are an expert in UX + UI, you design the application based on the screenshot I provided.
 For implementation, you can use tauri to create an application.
