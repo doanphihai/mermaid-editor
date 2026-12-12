@@ -128,10 +128,10 @@ fn canonicalize_existing(p: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Recursively list every `*.mmd` file under `folder`.
+/// Recursively list every `*.mmd` / `*.mermaid` file under `folder`.
 ///
-/// Perf note: one `read_dir` per directory, `metadata` per file only —
-/// contents are not read here, so listing stays O(files) regardless of size.
+/// Perf note: one `read_dir` per directory and one small content read per
+/// file (needed for the Type column) — still a single O(files) pass.
 fn walk(folder: &Path, out: &mut Vec<DiagramMeta>, root: &Path) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
@@ -141,7 +141,10 @@ fn walk(folder: &Path, out: &mut Vec<DiagramMeta>, root: &Path) {
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
             walk(&path, out, root);
-        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mmd")) {
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mmd") || e.eq_ignore_ascii_case("mermaid"))
+        {
             let rel = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
@@ -157,13 +160,18 @@ fn walk(folder: &Path, out: &mut Vec<DiagramMeta>, root: &Path) {
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "Untitled".into());
+            // Read the source so the Home table can show the detected type.
+            // A read failure must not drop the row — the file still exists.
+            let diagram_type = fs::read_to_string(&path)
+                .map(|s| detect_diagram_type(&s))
+                .unwrap_or_else(|_| "unknown".to_string());
             out.push(DiagramMeta {
                 name,
                 path: path.to_string_lossy().to_string(),
                 space: rel.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default(),
                 modified,
                 size: meta.len(),
-                diagram_type: String::new(), // filled by caller if needed
+                diagram_type,
             });
         }
     }
@@ -236,6 +244,55 @@ fn rename_diagram(path: String, new_name: String) -> Result<String, String> {
     Ok(new_path.to_string_lossy().to_string())
 }
 
+/// Resolve (and create) the persistent log file location.
+///
+/// Lives next to the workspace under the app data dir so a trace survives a
+/// window close and can be inspected after the fact.
+fn log_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("editor.log"))
+}
+
+/// Append one timestamped line to the log.
+///
+/// The frontend fires this per render/read so "Syntax error in text" (and any
+/// other failure) leaves a durable trace of the exact input and outcome.
+#[tauri::command]
+fn append_log(app: tauri::AppHandle, line: String) -> Result<(), String> {
+    use std::io::Write;
+    let path = log_path(&app)?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    writeln!(f, "[{ts}] {line}").map_err(|e| e.to_string())
+}
+
+/// Return the log contents (optionally only the trailing `max_bytes`).
+#[tauri::command]
+fn read_log(app: tauri::AppHandle, max_bytes: Option<u64>) -> Result<String, String> {
+    let path = log_path(&app)?;
+    let content = fs::read_to_string(&path).unwrap_or_default();
+    match max_bytes {
+        Some(max) if content.len() > max as usize => {
+            // Slice on a char boundary so we never split a UTF-8 sequence.
+            let start = content.len() - max as usize;
+            let mut i = start;
+            while i < content.len() && !content.is_char_boundary(i) {
+                i += 1;
+            }
+            Ok(content[i..].to_string())
+        }
+        _ => Ok(content),
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -246,7 +303,9 @@ pub fn run() {
             save_diagram,
             create_diagram,
             delete_diagram,
-            rename_diagram
+            rename_diagram,
+            append_log,
+            read_log
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -300,16 +359,22 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("a.mmd"), "flowchart TD\n A-->B").unwrap();
         fs::write(dir.join("sub/b.mmd"), "erDiagram\n X ||--o{ Y : has").unwrap();
+        // `.mermaid` is a first-class extension too (notes/sample.mermaid).
+        fs::write(dir.join("c.mermaid"), "sequenceDiagram\n A->>B: hi").unwrap();
         fs::write(dir.join("ignore.txt"), "nope").unwrap();
 
         let mut list = Vec::new();
         walk(&dir, &mut list, &dir);
         list.sort_by(|a, b| a.name.cmp(&b.name));
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0].name, "a");
         assert_eq!(list[0].space, "");
+        assert_eq!(list[0].diagram_type, "flowchart");
         assert_eq!(list[1].name, "b");
         assert_eq!(list[1].space, "sub");
+        assert_eq!(list[1].diagram_type, "er");
+        assert_eq!(list[2].name, "c");
+        assert_eq!(list[2].diagram_type, "sequence");
 
         // create / rename / delete round-trip
         let p = safe_join(&dir, "new.mmd").unwrap();

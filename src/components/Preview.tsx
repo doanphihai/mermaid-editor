@@ -15,11 +15,20 @@ export function Preview({ source }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
+  // Monotonic render generation. mermaid.render is async, so an older render
+  // can settle after a newer one; the guard makes stale results no-ops and
+  // stops a stale "Syntax error in text" from sticking after the fix.
+  const genRef = useRef(0);
 
   useEffect(() => {
+    const gen = ++genRef.current;
     const run = debounce(() => {
       if (!host.current) return;
-      renderMermaid(source, host.current).then(setError);
+      renderMermaid(source, host.current, () => gen === genRef.current).then(
+        (err) => {
+          if (gen === genRef.current) setError(err);
+        }
+      );
     }, 150);
     run();
     return () => run.cancel();

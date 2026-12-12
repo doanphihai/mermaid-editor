@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { readDiagram, saveDiagram } from "../lib/tauri";
 import { exportSvg } from "../lib/mermaid";
+import { log, describeSource } from "../lib/logger";
 import { CodeEditor } from "./CodeEditor";
 import { Preview } from "./Preview";
 
@@ -17,16 +18,30 @@ export function Editor({ path, name, onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    readDiagram(path).then(setSource).catch((e) => setError(String(e)));
+    log("editor: open path=" + path);
+    readDiagram(path)
+      .then((s) => {
+        log("editor: loaded " + describeSource(s));
+        setSource(s);
+      })
+      .catch((e) => {
+        const m = String(e);
+        log("editor: read ERROR " + m);
+        setError(m);
+      });
   }, [path]);
 
   const save = async () => {
+    log("editor: save path=" + path + " " + describeSource(source));
     try {
       await saveDiagram(path, source);
       setDirty(false);
       setError(null);
+      log("editor: saved ok");
     } catch (e) {
-      setError(String(e));
+      const m = String(e);
+      log("editor: save ERROR " + m);
+      setError(m);
     }
   };
 

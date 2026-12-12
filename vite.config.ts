@@ -8,6 +8,11 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    watch: {
+      // Ignore the Rust build output: cargo rewrites target/debug/*.dll while
+      // Vite's watcher is live, which otherwise throws EBUSY and kills dev.
+      ignored: ["**/src-tauri/target/**"],
+    },
   },
   build: {
     target: "es2021",

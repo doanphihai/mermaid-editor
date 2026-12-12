@@ -13,7 +13,8 @@
 ///  3. round every box corner (radius 6) on both outer-path paths,
 ///  4. re-span dividers to the new extents (horizontals full width, vertical
 ///     column separator down to the new bottom),
-///  5. snap relationship endpoints to edge midpoints (rank-based) and round elbows,
+///  5. snap relationship endpoints to edge midpoints (rank-based), round elbows
+///     with the elbow direction following the attachment direction,
 ///  6. recompute the viewBox and drop the clipping max-width.
 import { describe, it, expect } from "vitest";
 import { applyErShapeFixes } from "./er-shapes";
@@ -110,9 +111,31 @@ describe("applyErShapeFixes", () => {
       `</svg>`;
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-D-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // Vertical-first elbow at x=175, both corners rounded with radius 6.
+    // Different ranks -> vertical attachment -> vertical-first elbow at the
+    // mid-rank y (167.875), both corners rounded with radius 6.
     expect(d).toBe(
-      "M100 113.875 L169 113.875 Q175 113.875 175 119.875 L175 215.875 Q175 221.875 181 221.875 L250 221.875"
+      "M100 113.875 L100 161.875 Q100 167.875 106 167.875 L244 167.875 Q250 167.875 250 173.875 L250 221.875"
+    );
+  });
+
+  it("routes a wide-but-shallow different-rank gap vertically, not along the box edges", () => {
+    // Regression for the ORDER->LINE_ITEM case: 120px across, only 8px down.
+    // Routing by aspect ratio ran the line horizontally ALONG both box edges
+    // (parallel start/end segments skimming the boxes). The elbow direction must
+    // follow the attachment direction: bottom/top attachments leave/arrive
+    // vertically, with the elbow in the middle of the rank gap.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 200 200">` +
+      node("er-entity-A-0", 100, 50) +
+      node("er-entity-B-1", 220, 150) +
+      `<path class="relationshipLine" data-id="id_entity-A-0_entity-B-1_0" d="M100,78 L220,140" stroke="#333" fill="none"/>` +
+      `</svg>`;
+    const out = applyErShapeFixes(svg);
+    const d = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // A bottom-centre (100, 113.875) -> B top-centre (220, 121.875); elbow at
+    // mid-y 117.875 with radius clamped to 2 (segments are only 4px long).
+    expect(d).toBe(
+      "M100 113.875 L100 115.875 Q100 117.875 102 117.875 L218 117.875 Q220 117.875 220 119.875 L220 121.875"
     );
   });
 

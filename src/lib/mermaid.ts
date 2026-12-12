@@ -2,6 +2,7 @@
 import mermaid from "mermaid";
 import { ER_THEME_VARIABLES, ER_CSS } from "./er-theme";
 import { applyErShapeFixes } from "./er-shapes";
+import { log, describeSource } from "./logger";
 
 let initialized = false;
 
@@ -33,25 +34,47 @@ let counter = 0;
 /// Perf intent: each render gets a fresh id so mermaid never reuses stale
 /// DOM; errors are captured rather than thrown so the preview pane survives
 /// invalid intermediate states while typing.
+///
+/// `isCurrent` is an optional staleness guard: mermaid.render is async, so a
+/// render started for an older source can finish after a newer one. When the
+/// guard reports the render was superseded, the DOM write and the error are
+/// skipped — otherwise a stale "Syntax error in text" would stick around after
+/// the user already fixed the source.
 export async function renderMermaid(
   source: string,
-  el: HTMLElement
+  el: HTMLElement,
+  isCurrent?: () => boolean
 ): Promise<string | null> {
   init();
   if (!source.trim()) {
     el.innerHTML = "";
+    log("render: empty source, preview cleared");
     return null;
   }
+  log("render: start " + describeSource(source));
+  // Declared outside the try so the catch branch can name the same render id.
+  const id = `mmd-${++counter}`;
   try {
-    const id = `mmd-${++counter}`;
     const { svg } = await mermaid.render(id, source);
+    if (isCurrent && !isCurrent()) {
+      log(`render: superseded id=${id}, DOM write skipped`);
+      return null;
+    }
     // Post-process ER diagrams to match the reference renders: rounded entity
     // corners + orthogonal relationship lines (plans/003). No-op for other
     // diagram types.
     el.innerHTML = applyErShapeFixes(svg);
+    log(`render: ok id=${id} svgLen=${svg.length}`);
     return null;
   } catch (e) {
-    return e instanceof Error ? e.message : String(e);
+    const msg = e instanceof Error ? e.message : String(e);
+    // Trace the failure together with the exact input that produced it.
+    log(`render: ERROR ${msg} :: source ${describeSource(source)}`);
+    if (isCurrent && !isCurrent()) {
+      log(`render: superseded error id=${id}, banner skipped`);
+      return null;
+    }
+    return msg;
   }
 }
 

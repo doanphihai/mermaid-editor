@@ -151,6 +151,14 @@ function parseRelIds(dataId: string): [string, string] | null {
 /// Global box of one entity: edge midpoints + centre, for endpoint snapping.
 type GBox = { x0: number; y0: number; x1: number; y1: number; cx: number; cy: number };
 
+/// Two boxes are on the same ER rank when their centre y's coincide (within a
+/// pixel of float noise). Same-rank entities connect left/right; different-rank
+/// entities connect bottom/top. Single source of truth for that decision so the
+/// attachment and the elbow routing can never disagree.
+function sameRank(ba: GBox, bb: GBox): boolean {
+  return Math.abs(ba.cy - bb.cy) < 1;
+}
+
 /// Edge midpoints for a relationship between two boxes.
 ///
 /// mermaid's ER layout is rank-based (top-to-bottom): entities on the same rank
@@ -159,7 +167,7 @@ type GBox = { x0: number; y0: number; x1: number; y1: number; cx: number; cy: nu
 /// resized (the old inside-box endpoint can end up closest to the wrong edge),
 /// so we decide by rank instead.
 function attachPoints(ba: GBox, bb: GBox): [Pt, Pt] {
-  if (Math.abs(ba.cy - bb.cy) < 1) {
+  if (sameRank(ba, bb)) {
     // same rank -> horizontal attachment
     return ba.cx < bb.cx
       ? [[ba.x1, ba.cy], [bb.x0, bb.cy]]
@@ -172,12 +180,19 @@ function attachPoints(ba: GBox, bb: GBox): [Pt, Pt] {
 }
 
 /// Orthogonal route between two edge midpoints: straight when aligned, else a
-/// single elbow (vertical-first when the gap is taller than wide, since ER flows
-/// top-to-bottom by default).
-function routeEdges(s: Pt, e: Pt): Pt[] {
+/// single elbow.
+///
+/// `vertical` is the attachment direction and MUST drive the elbow shape: a
+/// bottom/top attachment has to leave and arrive perpendicular to the horizontal
+/// box edge, so its first and last segments are vertical (elbow in the middle of
+/// the rank gap). A left/right attachment does the mirror. Routing by aspect
+/// ratio instead made a wide-but-shallow gap (e.g. ORDER->LINE_ITEM: 120px across,
+/// 8px down) run horizontally ALONG both box edges, which read as a line skimming
+/// the boxes rather than a connector.
+function routeEdges(s: Pt, e: Pt, vertical: boolean): Pt[] {
   const eps = 0.5;
   if (Math.abs(s[0] - e[0]) < eps || Math.abs(s[1] - e[1]) < eps) return [s, e];
-  if (Math.abs(e[1] - s[1]) >= Math.abs(e[0] - s[0])) {
+  if (vertical) {
     const ym = (s[1] + e[1]) / 2;
     return [s, [s[0], ym], [e[0], ym], e];
   }
@@ -289,8 +304,9 @@ function attachEdgesAtMidpoints(svg: string): string {
     if (!ba || !bb) return tag;
     const pts = pathPoints(dm[1]);
     if (pts.length < 2) return tag;
+    const vertical = !sameRank(ba, bb);
     const [s, e] = attachPoints(ba, bb);
-    const nd = roundedPolyline(routeEdges(s, e), CORNER_RADIUS);
+    const nd = roundedPolyline(routeEdges(s, e, vertical), CORNER_RADIUS);
     return tag.replace(`d="${dm[1]}"`, `d="${nd}"`);
   });
 }
