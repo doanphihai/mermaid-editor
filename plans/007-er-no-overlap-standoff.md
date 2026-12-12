@@ -175,3 +175,40 @@ Four user-reported defects, each fixed in `src/lib/er-shapes.ts`:
   are corner artefacts of its rectangle `inBox` test — each point is inside the
   16px-expanded rect but at Euclidean distance ≥ 16 (16.0–19.3px), so the
   standoff requirement is met. The Euclidean check above is authoritative.
+
+## Compaction: content-sized boxes, drop the empty comment column
+
+**Problem.** The reference (`notes/big-er-rendered.svg`) is content-sized: its
+entity rects come in widths 240/284/301/371 (histogram 20/4/2/10), not a fixed
+slot, and attribute cells are clipped to their content. The live render instead
+(a) kept mermaid's wide padded native width and (b) reserved a per-column
+`attribute-comment` slot even though every comment label is empty (notes are
+stripped at source by `stripErNotes`), so boxes carried dead width on the right.
+
+**Decision.** Two post-process passes in `er-shapes.ts`:
+
+1. `dropEmptyCommentLabels(svg)` — removes only the empty (width-0 / no-text)
+   `attribute-comment` label groups; real notes survive. Runs after
+   `reorderAttributeColumns`, before `fixEntityBoxes`.
+2. `fixEntityBoxes` now **shrinks** each box to its content extent plus
+   `ENTITY_PAD` (8px): `halfW = max(MIN_ENTITY_WIDTH/2, -ext[0]+PAD,
+   ext[1]+PAD)` where `ext = labelExtentX(inner)` brackets every label
+   foreignObject. The content extent already brackets the vertical dividers, so
+   nothing is clipped. This replaces the old grow-to-native-width behaviour.
+
+**Result (live `big`, real Edge geometry).** All 13 entities' `type` column fits
+(e.g. `flight_chunk` `geography_polygon` = 137px inside boxR 304); comment
+labels gone (0 per group); boxes hug content. Geometry stays clean:
+
+- `geom-check.mjs`: **0** corners within 12px of an endpoint (min 15.2px),
+  **0** standoff < 16 violations, `plume_site` nearest 1024px.
+- `verify-overlap.mjs`: 45 hits, all pad=2 endpoint touches / pad=16 corner
+  artefacts — no real box-box overlaps.
+- `npx vitest run` 42/42 (30 in `er-shapes.test.ts`, incl. new
+  `dropEmptyCommentLabels` describe).
+
+**Reference-parity note.** The reference is a Miro export with a left-edge origin
+(title at x=76.5 in a 371-wide box) and tighter column gaps than mermaid's
+defaults; exact width parity is not the target — compactness and content-fit
+are. Boxes are now content-sized on the content side; the residual left slack on
+the widest entity comes from mermaid's fixed column spacing, not dead padding.

@@ -68,6 +68,14 @@ const MARKER_SCALE = 0.75;
 const MIN_ENTITY_WIDTH = 207;
 const MIN_ENTITY_HEIGHT = 92;
 
+/// Padding kept between an entity box's edge and its outermost label content.
+/// mermaid's layout leaves ~100px of slack on each side of the attribute
+/// columns; the reference render (`notes/big-er-rendered.svg`) hugs its content
+/// with ~10px. `fixEntityBoxes` sizes every box to the real label extent plus
+/// this pad (floored at MIN_ENTITY_WIDTH), so boxes match the reference's
+/// compact, content-sized footprint instead of mermaid's padded one.
+const ENTITY_PAD = 8;
+
 /// Padding added around the recomputed content bounding box for the viewBox.
 /// mermaid's own `setupViewPortForSVG` uses padding = 8.
 const VIEWBOX_PADDING = 8;
@@ -560,6 +568,49 @@ function buildPath(pts: Pt[], hops: Hop[], r: number): string {
   return d;
 }
 
+/// Horizontal extent [minX, maxX] of every label (title + attribute rows) inside
+/// one entity node group, in the group's LOCAL coordinates. Used by
+/// `fixEntityBoxes` to grow a box so reordered content still fits: the
+/// type↔keys swap (`reorderAttributeColumns`) moves the wide `type` column into
+/// the narrow `keys` slot, but the outer-path bbox alone reflects mermaid's
+/// ORIGINAL column layout, so without this the reordered text overflows the box.
+/// Returns null when the group has no measurable labels.
+function labelExtentX(inner: string): [number, number] | null {
+  let minX = Infinity, maxX = -Infinity;
+  const re =
+    /<g class="label[^"]*" transform="translate\(([-\d.]+),\s*[-\d.]+\)"[^>]*>\s*<foreignObject[^>]*width="([\d.]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(inner)) !== null) {
+    const x = parseFloat(m[1]);
+    const w = parseFloat(m[2]);
+    if (!isFinite(x) || !isFinite(w)) continue;
+    if (x < minX) minX = x;
+    if (x + w > maxX) maxX = x + w;
+  }
+  if (!isFinite(minX) || !isFinite(maxX)) return null;
+  return [minX, maxX];
+}
+
+/// Drop the per-attribute "comment" column labels that `stripErNotes` leaves
+/// behind. mermaid still emits one (empty, width-0) label group per attribute
+/// row for the comment column; they render nothing but they widen the column
+/// extent and clutter the markup. Removing them keeps each box tight to the
+/// keys|name|type content, matching the reference render's compact footprint.
+/// Only genuinely-empty groups are removed, so a diagram that keeps real notes
+/// is unaffected.
+function dropEmptyCommentLabels(svg: string): string {
+  return svg.replace(
+    /<g class="label attribute-comment"[^>]*>([\s\S]*?)<\/g>/g,
+    (full: string, inner: string) => {
+      const wMatch = /width="([\d.]+)"/.exec(full);
+      const w = wMatch ? parseFloat(wMatch[1]) : 1;
+      const text = inner.replace(/<[^>]+>/g, "").trim();
+      if (w === 0 || text === "") return "";
+      return full;
+    }
+  );
+}
+
 /// Enforce the minimum entity size and round every entity box.
 ///
 /// mermaid's erBox anchors content to the TOP of the box (name at the top, then
@@ -574,10 +625,21 @@ function fixEntityBoxes(svg: string): string {
     const orig = svg.slice(node.start, node.end);
     const box = outerPathLocalBBox(orig);
     if (!box) continue;
-    const [x0, y0, x1, y1] = box;
-    const newW = Math.max(x1 - x0, MIN_ENTITY_WIDTH);
+    const y0 = box[1], y1 = box[3];
     const newH = Math.max(y1 - y0, MIN_ENTITY_HEIGHT);
-    const nx0 = -newW / 2, nx1 = newW / 2, ny0 = y0, ny1 = y0 + newH;
+    // Size the box to the REAL label content extent plus ENTITY_PAD so boxes hug
+    // their content like the reference render, instead of mermaid's padded native
+    // width (~100px of slack per side). This both grows a box when the type↔keys
+    // swap (reorderAttributeColumns) pushes content past mermaid's original
+    // column layout, and shrinks it when mermaid left too much slack — the empty
+    // comment column is already gone (dropEmptyCommentLabels), so the extent is
+    // just keys|name|type. Floored at MIN_ENTITY_WIDTH so tiny entities keep the
+    // reference's comfortable size; the content extent already brackets the
+    // vertical column dividers, so nothing is clipped.
+    let halfW = MIN_ENTITY_WIDTH / 2;
+    const ext = labelExtentX(orig);
+    if (ext) halfW = Math.max(halfW, -ext[0] + ENTITY_PAD, ext[1] + ENTITY_PAD);
+    const nx0 = -halfW, nx1 = halfW, ny0 = y0, ny1 = y0 + newH;
     const rd = roundedRect(nx0, ny0, nx1, ny1, CORNER_RADIUS);
     let inner = orig.replace(
       /(<g class="outer-path"[^>]*>)([\s\S]*?)(<\/g>)/,
@@ -1359,6 +1421,9 @@ export function applyErShapeFixes(svg: string): string {
   // Pure label permutation (PK column first); geometry-independent, so it runs
   // before any box/edge pass.
   let out = reorderAttributeColumns(svg);
+  // Remove the empty comment-column labels before sizing boxes, so the content
+  // extent (and thus the box width) reflects only keys|name|type.
+  out = dropEmptyCommentLabels(out);
   out = fixEntityBoxes(out);
   out = separateBoxes(out);
   // Move entities to open connector corridors (plans/007 revision), re-settling

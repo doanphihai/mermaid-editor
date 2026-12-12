@@ -386,10 +386,16 @@ describe("attribute column reorder (PK first)", () => {
     expect(xOf(out, "keys")).toBe(-50);
   });
 
-  it("leaves name and comment columns untouched", () => {
+  it("leaves the name column untouched", () => {
     const out = applyErShapeFixes(ATTR_SVG);
     expect(xOf(out, "name")).toBe(0);
-    expect(xOf(out, "comment")).toBe(90);
+  });
+
+  it("drops the empty comment column label", () => {
+    // The fixture's comment label is empty (<p></p>), so dropEmptyCommentLabels
+    // removes it; the keys|name|type content is what sizes the box.
+    const out = applyErShapeFixes(ATTR_SVG);
+    expect(out).not.toContain("attribute-comment");
   });
 
   it("is a no-op when an entity has no attribute columns", () => {
@@ -400,6 +406,32 @@ describe("attribute column reorder (PK first)", () => {
       `<g class="outer-path"><path d="${SMALL_BOX}" fill="#fff" stroke="none"/>` +
       `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/></g></g></svg>`;
     expect(applyErShapeFixes(svg)).toContain('id="er-entity-B-0"');
+  });
+});
+
+/// dropEmptyCommentLabels removes only the empty (width-0 / no-text) comment
+/// column labels mermaid leaves behind after stripErNotes; real notes survive.
+describe("dropEmptyCommentLabels", () => {
+  const box =
+    `<g class="outer-path"><path d="${SMALL_BOX}" fill="#fff" stroke="none"/>` +
+    `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/></g>`;
+  const wrap = (inner: string) =>
+    `<svg class="erDiagram" viewBox="0 0 200 200">` +
+    `<g class="node default core" id="er-entity-C-0" transform="translate(100,100)">` +
+    box + inner + `</g></svg>`;
+
+  it("removes an empty comment label", () => {
+    const out = applyErShapeFixes(
+      wrap(`<g class="label attribute-comment" transform="translate(90,10)" style=""><foreignObject width="0" height="0"><div><span class="nodeLabel "></span></div></foreignObject></g>`)
+    );
+    expect(out).not.toContain("attribute-comment");
+  });
+
+  it("keeps a comment label that has text", () => {
+    const out = applyErShapeFixes(
+      wrap(`<g class="label attribute-comment" transform="translate(90,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel ">note</span></div></foreignObject></g>`)
+    );
+    expect(out).toContain("attribute-comment");
   });
 });
 
