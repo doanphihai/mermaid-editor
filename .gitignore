@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Frontend build output
+dist/
+
+# Rust build artifacts
+src-tauri/target/
+
+# Tauri generated icons are committed; nothing else to exclude here.
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.log
