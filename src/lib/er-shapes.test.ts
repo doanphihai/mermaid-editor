@@ -15,7 +15,10 @@
 ///     column separator down to the new bottom),
 ///  5. snap relationship endpoints to edge midpoints (rank-based), round elbows
 ///     with the elbow direction following the attachment direction,
-///  6. recompute the viewBox and drop the clipping max-width.
+///  6. recompute the viewBox and drop the clipping max-width,
+///  7. pin crow's-foot markers to a fixed size (viewBox + userSpaceOnUse),
+///  8. re-centre edge labels on the final path's midpoint,
+///  9. move the nodes group in front of edgePaths so boxes paint below lines.
 import { describe, it, expect } from "vitest";
 import { applyErShapeFixes } from "./er-shapes";
 
@@ -214,5 +217,89 @@ describe("distributed attachment + line jumps", () => {
     const d1 = /data-id="id_entity-A-0_entity-C-2_1"[^>]*\bd="([^"]*)"/.exec(out)![1];
     expect(d0).not.toContain("A");
     expect(d1).not.toContain("A");
+  });
+});
+
+describe("marker size, label placement, paint order", () => {
+  /// mermaid's crow's-foot marker: no viewBox, default markerUnits=strokeWidth,
+  /// so on our 2px lines an 18x18 marker renders 36px wide.
+  const MARKER_SVG =
+    `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
+    `<marker id="er-x_onlyOneStart" class="marker onlyOne er" refX="0" refY="9" markerWidth="18" markerHeight="18" orient="auto">` +
+    `<path d="M21,18 Q39,0 57,18 Q39,36 21,18"></path></marker>` +
+    `</defs></svg>`;
+
+  it("pins markers to a fixed size via viewBox + userSpaceOnUse", () => {
+    const out = applyErShapeFixes(MARKER_SVG);
+    const tag = /<marker\b[^>]*>/.exec(out)![0];
+    // viewBox equal to the nominal size keeps the glyph content fitting.
+    expect(tag).toContain('viewBox="0 0 18 18"');
+    // Fixed pixel size (18 * 0.75), independent of stroke width.
+    expect(tag).toContain('markerWidth="13.5"');
+    expect(tag).toContain('markerHeight="13.5"');
+    expect(tag).toContain('markerUnits="userSpaceOnUse"');
+    // The anchor is preserved: refX/refY stay in viewBox units.
+    expect(tag).toContain('refX="0"');
+    expect(tag).toContain('refY="9"');
+  });
+
+  /// An edge label whose transform drifted (mermaid positions labels on the
+  /// ORIGINAL curve; our rerouting rewrites it) plus a broken translate.
+  const LABEL_SVG =
+    `<svg class="erDiagram" viewBox="0 0 200 200">` +
+    node("er-entity-CUSTOMER-0", 100, 50) +
+    node("er-entity-ORDER-1", 100, 250) +
+    `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0" d="M100,78 L100,222" stroke="#333" fill="none"/>` +
+    `<g class="edgeLabel" transform="translate(undefined, NaN)"><g class="label" data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0" transform="translate(0, 0)"><foreignObject width="0" height="0"><div><p>has</p></div></foreignObject></g></g>` +
+    `</svg>`;
+
+  it("re-centres an edge label on the final path's midpoint", () => {
+    const out = applyErShapeFixes(LABEL_SVG);
+    const tag = /<g class="edgeLabel"[^>]*>/.exec(out)![0];
+    // Final path is the vertical line x=100 from y 113.875 to 221.875; its
+    // half-length midpoint is (100, 167.875).
+    expect(tag).toContain('transform="translate(100, 167.875)"');
+    expect(tag).not.toContain("NaN");
+  });
+
+  it("matches labels to paths by document order when data-id is missing", () => {
+    const svg = LABEL_SVG.replace(' data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0" transform="translate(0, 0)"', ' transform="translate(0, 0)"');
+    const out = applyErShapeFixes(svg);
+    const tag = /<g class="edgeLabel"[^>]*>/.exec(out)![0];
+    expect(tag).toContain('transform="translate(100, 167.875)"');
+  });
+
+  /// mermaid emits root children as clusters, edgePaths, edgeLabels, nodes — so
+  /// the white boxes paint over the connectors. The reference paints boxes first.
+  const ORDER_SVG =
+    `<svg class="erDiagram" viewBox="0 0 200 200"><g class="root">` +
+    `<g class="clusters"></g>` +
+    `<g class="edgePaths"><path class="relationshipLine" data-id="r0" d="M100 0 L100 100"/></g>` +
+    `<g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="r0"></g></g></g>` +
+    `<g class="nodes">` + node("er-entity-A-0", 100, 50) + `</g>` +
+    `</g></svg>`;
+
+  it("paints entity boxes below the connectors", () => {
+    const out = applyErShapeFixes(ORDER_SVG);
+    const nd = out.indexOf('<g class="node"');
+    const ep = out.indexOf('<g class="edgePaths"');
+    expect(nd).toBeGreaterThan(-1);
+    expect(ep).toBeGreaterThan(-1);
+    expect(nd).toBeLessThan(ep); // nodes group moved in front of edgePaths
+    // The nodes group still appears exactly once (moved, not duplicated).
+    expect(out.match(/<g class="node"/g)!.length).toBe(1);
+  });
+
+  it("leaves paint order alone when nodes already precede edgePaths", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 200 200"><g class="root">` +
+      `<g class="clusters"></g>` +
+      `<g class="nodes">` + node("er-entity-A-0", 100, 50) + `</g>` +
+      `<g class="edgePaths"><path class="relationshipLine" data-id="r0" d="M100 0 L100 100"/></g>` +
+      `<g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="r0"></g></g></g>` +
+      `</g></svg>`;
+    const out = applyErShapeFixes(svg);
+    // liftEdgesAboveNodes must not move anything: nodes stay before edgePaths.
+    expect(out.indexOf('<g class="node"')).toBeLessThan(out.indexOf('<g class="edgePaths"'));
   });
 });

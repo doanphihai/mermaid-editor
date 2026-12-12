@@ -123,3 +123,54 @@ stroke-width: 2px rule added in this plan.
 - Live CDP on `big`: 19 relationship lines, line stroke-width 2px, marker
   stroke-width 2px, round caps/joins, 14 hop arcs visible.
 - Committed as `3be195e`.
+
+## Polish pass: marker size, label placement, paint order
+
+User feedback on the rendered `big`: (a) cardinality glyphs render far too
+large, (b) relationship labels drift off their lines, (c) entity boxes paint
+over the connectors. Three new post-processing passes in `er-shapes.ts`,
+appended to the `applyErShapeFixes` pipeline after `routeRelationships`:
+
+### 1. Marker size — `scaleMarkers`
+
+mermaid emits `<marker>` elements with **no `viewBox`** and default
+`markerUnits="strokeWidth"`, so `markerWidth/Height` multiply by the line's
+stroke-width (2px) — and mermaid's own glyph coordinates are large, making the
+rendered heads ~36px against a ~14px reference glyph. Fix per marker:
+
+- add `viewBox="0 0 MW MH"` using the nominal `markerWidth/Height` (18×18 for
+  `onlyOne`, 30×18 for `zeroOrOne`), so glyph coords map 1:1 to the marker box;
+- set `markerUnits="userSpaceOnUse"` so the size no longer scales with stroke;
+- multiply `markerWidth/Height` by `MARKER_SCALE = 0.75` → 13.5px heads,
+  matching the reference's ~14px LineHead glyphs;
+- leave `refX/refY` untouched — they are in viewBox units, so the line-end
+  anchor is preserved exactly.
+
+### 2. Label placement — `repositionEdgeLabels`
+
+mermaid positions `edgeLabel` groups at the midpoint of the **original**
+curve, before our routing rewrites the path — hence the drift. Fix: parse each
+final `relationshipLine` `d` with a dedicated `pathMidpoint` parser (M/L
+contribute their point; Q/A contribute their END point — `pathPoints` would
+mis-parse `A` arc flags), compute the by-length midpoint, and rewrite the
+outer `edgeLabel` transform to it. Paths and labels are matched by `data-id`
+(both carry the identical `id_entity-A-i_entity-B-j_n`), falling back to
+document order when a label lacks one.
+
+### 3. Paint order — `liftEdgesAboveNodes`
+
+mermaid emits `<g class="root">` children as clusters → edgePaths →
+edgeLabels → nodes, so the white entity boxes paint **over** the connectors.
+The reference paints boxes first and lines on top. Fix: move the `nodes` group
+to just before `edgePaths` (labels stay after paths, so they remain on top of
+everything). No-op when nodes already precede edgePaths or groups are missing.
+
+### Verification
+
+- `npx vitest run`: 30/30 pass (5 new regressions: marker pinning incl.
+  refX/refY preservation, label re-centre with no NaN, order fallback,
+  nodes-before-edgePaths exactly-once, no-op when already ordered).
+- Headless `big`: 8 markers with `viewBox="0 0 18 18" markerUnits="userSpaceOnUse"
+  markerWidth="13.5"`; root order `clusters, nodes, edgePaths, edgeLabels`;
+  all 19 labels at their path midpoints (worst distance 0.000px).
+- `cargo test --lib` 7/7; `npm run build` ✓.

@@ -18,6 +18,16 @@
 ///      downward, matching mermaid's top-anchored content).
 ///   5. mermaid emits a clipped `viewBox` (+ a `max-width` style) from a wrong
 ///      measurement, cropping the diagram. We recompute it from real content.
+///   6. Crow's-foot markers are drawn in marker units scaled by stroke width
+///      (an 18x18 marker renders 36px on our 2px lines), far bigger than the
+///      reference's ~14px LineHead glyphs. We pin them to a fixed, reference-
+///      like size via viewBox + `userSpaceOnUse`.
+///   7. Edge labels sit at the midpoint of mermaid's ORIGINAL curve; after our
+///      rerouting they drift off the line (some on `translate(undefined, NaN)`).
+///      We re-center each label on the half-length midpoint of its final path.
+///   8. The `nodes` group is emitted AFTER `edgePaths`/`edgeLabels`, so the white
+///      entity boxes paint over the connectors, hiding segments that pass near a
+///      box. The reference paints boxes first and lines on top; we reorder.
 ///
 /// None of these are exposed as options, so we rewrite the rendered SVG string
 /// after mermaid produces it. This module is pure (string in -> string out) so
@@ -42,6 +52,16 @@ const HOP_RADIUS = 8;
 /// connectors along one entity edge so attachment points never sit on a rounded
 /// corner.
 const SIDE_INSET_FRACTION = 0.25;
+
+/// Scale factor applied to mermaid's crow's-foot markers. mermaid draws them in
+/// marker units with the default `markerUnits="strokeWidth"`, so with our 2px
+/// relationship lines an 18x18 marker renders 36px wide — far bigger than the
+/// reference's ~14px LineHead glyphs. We give each marker a viewBox equal to its
+/// nominal size, switch to `userSpaceOnUse`, and shrink by this factor so the
+/// glyph renders at a fixed, reference-like pixel size regardless of stroke
+/// width. refX/refY are in viewBox units, so the anchor (the line endpoint) is
+/// preserved.
+const MARKER_SCALE = 0.75;
 
 /// Minimum entity box size, matching the reference renders (ER2 box1 is
 /// 310x138 device px at 1.5x DPR ~= 207x92 CSS px).
@@ -492,6 +512,133 @@ function routeRelationships(svg: string): string {
   return applyEdits(svg, edits);
 }
 
+/// Point at half the polyline length of a `buildPath`-style `d` string.
+/// M/L contribute their point; Q and A contribute their END point (the control
+/// point / arc radii are not on-path vertices). Used to re-center edge labels
+/// on the final rerouted line. Returns null for degenerate paths.
+function pathMidpoint(d: string): Pt | null {
+  const pts: Pt[] = [];
+  const cmdRe = /([MLQA])([^MLQA]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = cmdRe.exec(d)) !== null) {
+    const nums = (m[2].match(/-?\d*\.?\d+(?:e-?\d+)?/g) || []).map(Number);
+    if (m[1] === "M" || m[1] === "L") {
+      if (nums.length >= 2) pts.push([nums[0], nums[1]]);
+    } else if (m[1] === "Q") {
+      if (nums.length >= 4) pts.push([nums[2], nums[3]]);
+    } else if (m[1] === "A") {
+      if (nums.length >= 7) pts.push([nums[5], nums[6]]);
+    }
+  }
+  if (pts.length < 2) return null;
+  const segLen: number[] = [];
+  let total = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const L = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    segLen.push(L);
+    total += L;
+  }
+  let acc = 0;
+  for (let i = 0; i < segLen.length; i++) {
+    if (acc + segLen[i] >= total / 2) {
+      const t = segLen[i] === 0 ? 0 : (total / 2 - acc) / segLen[i];
+      return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t];
+    }
+    acc += segLen[i];
+  }
+  return pts[pts.length - 1];
+}
+
+/// Shrink mermaid's crow's-foot markers to a fixed, reference-like size (see
+/// MARKER_SCALE). Each marker gains a viewBox equal to its nominal
+/// markerWidth/Height (so its glyph content keeps fitting) and switches to
+/// `userSpaceOnUse`; the nominal size is then multiplied by MARKER_SCALE.
+function scaleMarkers(svg: string): string {
+  return svg.replace(/<marker\b[^>]*>/g, (tag) => {
+    const w = /markerWidth="([\d.]+)"/.exec(tag);
+    const h = /markerHeight="([\d.]+)"/.exec(tag);
+    if (!w || !h) return tag;
+    const mw = parseFloat(w[1]), mh = parseFloat(h[1]);
+    if (!(mw > 0) || !(mh > 0)) return tag;
+    let out = tag;
+    if (!/\bviewBox=/.test(out)) out = out.replace(/>/, ` viewBox="0 0 ${mw} ${mh}">`);
+    out = out.replace(/markerWidth="[\d.]+"/, `markerWidth="${f(mw * MARKER_SCALE)}"`);
+    out = out.replace(/markerHeight="[\d.]+"/, `markerHeight="${f(mh * MARKER_SCALE)}"`);
+    if (/\bmarkerUnits=/.test(out)) {
+      out = out.replace(/markerUnits="[^"]*"/, 'markerUnits="userSpaceOnUse"');
+    } else {
+      out = out.replace(/>/, ' markerUnits="userSpaceOnUse">');
+    }
+    return out;
+  });
+}
+
+/// mermaid positions each edge label at the midpoint of the ORIGINAL smooth
+/// curve; our rerouting rewrites the path, so labels drift away from their line
+/// (and some land on `translate(undefined, NaN)` when mermaid's own measurement
+/// fails). Move every edgeLabel to the half-length midpoint of its FINAL
+/// relationshipLine path. The path and the label's inner `g.label` carry the
+/// same `data-id`, so matching is by id with document order as fallback. The
+/// outer `g.edgeLabel` transform is replaced; the inner centering offset (set
+/// from the measured label size in a real browser) is preserved.
+function repositionEdgeLabels(svg: string): string {
+  const rels: { id: string; d: string }[] = [];
+  const tagRe = /<path\b[^>]*>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(svg)) !== null) {
+    if (!/relationshipLine/.test(m[0])) continue;
+    const dm = /\bd="([^"]*)"/.exec(m[0]);
+    const idm = /data-id="([^"]*)"/.exec(m[0]);
+    if (!dm) continue;
+    rels.push({ id: idm ? idm[1] : "", d: dm[1] });
+  }
+  if (!rels.length) return svg;
+  const byId = new Map<string, number>();
+  rels.forEach((r, i) => { if (r.id) byId.set(r.id, i); });
+
+  const edits: { start: number; end: number; text: string }[] = [];
+  const labRe = /<g\b[^>]*class="edgeLabel"[^>]*>/g;
+  let order = 0;
+  while ((m = labRe.exec(svg)) !== null) {
+    const tag = m[0];
+    // The data-id lives on the inner g.label, just after this open tag.
+    const idm = /data-id="([^"]*)"/.exec(svg.slice(m.index, m.index + 500));
+    const idx = (idm && byId.get(idm[1])) ?? order;
+    order++;
+    const rel = rels[idx];
+    if (!rel) continue;
+    const mid = pathMidpoint(rel.d);
+    if (!mid) continue;
+    const nt = tag.replace(/transform="[^"]*"/, `transform="translate(${f(mid[0])}, ${f(mid[1])})"`);
+    if (nt !== tag) edits.push({ start: m.index, end: m.index + tag.length, text: nt });
+  }
+  return applyEdits(svg, edits);
+}
+
+/// mermaid emits `<g class="root">` with children ordered clusters, edgePaths,
+/// edgeLabels, nodes — so the white entity boxes paint OVER the connector
+/// lines, hiding line segments (and markers) that pass near a box and making
+/// connectors look broken. The Miro reference draws boxes FIRST and lines on
+/// top. Reorder the root's children to nodes, edgePaths, edgeLabels so lines
+/// and their labels paint above the boxes. No-op when the groups are missing
+/// or already in the right order.
+function liftEdgesAboveNodes(svg: string): string {
+  const pick = (cls: string) =>
+    findGroups(svg, (t) => t.includes(`class="${cls}"`))[0] ?? null;
+  const ep = pick("edgePaths");
+  const nd = pick("nodes");
+  if (!ep || !nd || nd.start < ep.start) return svg;
+
+  // Move the nodes group in front of edgePaths (and delete it from its old
+  // position). edgeLabels stays where it is, i.e. after edgePaths, so the final
+  // paint order is nodes -> edgePaths -> edgeLabels.
+  const ndText = svg.slice(nd.start, nd.end);
+  return applyEdits(svg, [
+    { start: ep.start, end: ep.start, text: ndText },
+    { start: nd.start, end: nd.end, text: "" },
+  ]);
+}
+
 /// Recompute the viewBox (and drop the clipping `max-width`) from the real
 /// content bounding box: entity boxes, relationship lines, and any finite
 /// `translate(...)` (edge labels). mermaid's own measurement is wrong under
@@ -532,6 +679,9 @@ export function applyErShapeFixes(svg: string): string {
   if (!/\berDiagram\b/.test(svg)) return svg;
   let out = fixEntityBoxes(svg);
   out = routeRelationships(out);
+  out = repositionEdgeLabels(out);
+  out = scaleMarkers(out);
+  out = liftEdgesAboveNodes(out);
   out = normalizeViewBox(out);
   return out;
 }
