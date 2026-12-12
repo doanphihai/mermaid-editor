@@ -385,6 +385,41 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
   const ei = idx(X.indexOf(e[0]), Y.indexOf(e[1]));
   free[si] = 1; free[ei] = 1;
 
+  // Corridor escape: a stub tip can land inside a neighbouring box's standoff
+  // zone, isolating its forced-free cell (every grid neighbour is blocked, so
+  // A* can never reach it). When an endpoint is trapped, force-free a corridor
+  // of cells from the endpoint to just outside the hosting rect, and let steps
+  // between forced cells ignore obstacle blocking.
+  const forced = new Uint8Array(nx * ny);
+  forced[si] = 1; forced[ei] = 1;
+  const CORRIDOR_MARGIN = 24, CORRIDOR_RADIUS = 40;
+  const distSeg = (p: Pt, a: Pt, b: Pt) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+  };
+  const freeCorridor = (pt: Pt) => {
+    const hosting = rects.find((r) => pointInRect(pt, r, GRID_EPS));
+    if (!hosting) return;
+    // Waypoint just outside the nearest side of the hosting rect.
+    const dL = pt[0] - hosting.x0, dR = hosting.x1 - pt[0];
+    const dT = pt[1] - hosting.y0, dB = hosting.y1 - pt[1];
+    const m = Math.min(dL, dR, dT, dB);
+    const w: Pt =
+      m === dL ? [hosting.x0 - CORRIDOR_MARGIN, pt[1]] :
+      m === dR ? [hosting.x1 + CORRIDOR_MARGIN, pt[1]] :
+      m === dT ? [pt[0], hosting.y0 - CORRIDOR_MARGIN] :
+                 [pt[0], hosting.y1 + CORRIDOR_MARGIN];
+    for (let ix = 0; ix < nx; ix++)
+      for (let iy = 0; iy < ny; iy++) {
+        const jc = idx(ix, iy);
+        if (forced[jc]) continue;
+        if (distSeg([X[ix], Y[iy]], pt, w) <= CORRIDOR_RADIUS) { free[jc] = 1; forced[jc] = 1; }
+      }
+  };
+  freeCorridor(s); freeCorridor(e);
+
   // Direction codes: 0 right, 1 down, 2 left, 3 up; 4 = none (start).
   const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
   const N = nx * ny * 5;
@@ -442,7 +477,13 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
       const jc = idx(jx, jy);
       if (!free[jc]) continue;
       const p: Pt = [X[ix], Y[iy]], q: Pt = [X[jx], Y[jy]];
-      if (segBlocked(p, q, rects, GRID_EPS)) continue;
+      // A perpendicular stub tip can land inside a neighbouring box's standoff
+      // zone, trapping its forced-free start/end cell (every exit crosses that
+      // box). Let the first step out of the start, the last step into the end,
+      // and steps along a forced corridor ignore obstacle blocking so A* can
+      // escape instead of returning null.
+      const trapped = cell === si || jc === ei || (forced[cell] && forced[jc]);
+      if (!trapped && segBlocked(p, q, rects, GRID_EPS)) continue;
       const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
       const turn = d !== 4 && d !== nd ? TURN_PENALTY : 0;
       const cost = g[u] + len + turn + 0.02 * bias((p[0] + q[0]) / 2, (p[1] + q[1]) / 2);

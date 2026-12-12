@@ -1,5 +1,6 @@
 /// Mermaid rendering helpers.
 import mermaid from "mermaid";
+import elkLayouts from "@mermaid-js/layout-elk";
 import { ER_THEME_VARIABLES, ER_CSS } from "./er-theme";
 import { applyErShapeFixes, stripErNotes } from "./er-shapes";
 import { log, describeSource } from "./logger";
@@ -8,6 +9,9 @@ let initialized = false;
 
 function init() {
   if (initialized) return;
+  // Register the ELK layered-layout engine once (plans/008). ER diagrams opt
+  // into it per render via `layout: "elk"`; other types keep the dagre default.
+  mermaid.registerLayoutLoaders(elkLayouts);
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: "loose",
@@ -54,8 +58,13 @@ export async function renderMermaid(
   log("render: start " + describeSource(source));
   // Declared outside the try so the catch branch can name the same render id.
   const id = `mmd-${++counter}`;
+  const isEr = /\berDiagram\b/.test(source);
   // ER-only source pre-pass: drop per-attribute notes so boxes render tight.
-  const renderSource = /\berDiagram\b/.test(source) ? stripErNotes(source) : source;
+  const renderSource = isEr ? stripErNotes(source) : source;
+  // Layout engine is a global config option, so it is re-selected per render:
+  // ER uses ELK's layered layout (plans/008 — fewer crossings, shorter edges,
+  // no edge-through-box routing); other diagram types keep the dagre default.
+  mermaid.initialize({ layout: isEr ? "elk" : "dagre" });
   try {
     const { svg } = await mermaid.render(id, renderSource);
     if (isCurrent && !isCurrent()) {

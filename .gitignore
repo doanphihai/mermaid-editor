@@ -13,3 +13,12 @@ src-tauri/target/
 .DS_Store
 Thumbs.db
 *.log
+
+# Generated ELK harness artifacts (rebuild via esbuild; re-run via headless Edge)
+tools/elk-page.js
+tools/elk-full-page.js
+tools/elk-dom.html
+tools/elk-dom.err
+tools/elk-full-dom.html
+tools/elk-full-err.txt
+tools/raw-plume-out.svg
