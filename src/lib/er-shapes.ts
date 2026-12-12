@@ -107,7 +107,17 @@ const SEPARATE_PASSES = 60;
 /// entity box while opening a connector corridor. This is the "do not overuse
 /// it" guard from plans/007: entities nudge, they never migrate. A box that
 /// hits its cap is left alone and its residual violation is left to the router.
-const MAX_NUDGE = 160;
+/// Tightened from 160 to 96 after `plume_site` was observed drifting too far
+/// from the rest of the diagram under the looser budget.
+const MAX_NUDGE = 96;
+
+/// Minimum length of the perpendicular stub a connector leaves an entity on
+/// before its first elbow (plans/007). The reference render never places an
+/// elbow within ~18px of an endpoint, so the rounded corner (radius 8) stays
+/// clear of the crow's-foot marker zone (~10.5px). Clamped to `gap * 0.5` at
+/// the call sites so two stubs facing each other across a narrow gap never
+/// cross.
+const END_STUB = 18;
 
 /// Number of `clearCorridors` → `separateBoxes` sweeps. A nudge can create a
 /// box-box overlap, so we re-settle between sweeps; stops early once a sweep
@@ -793,7 +803,7 @@ function clearCorridors(svg: string): string {
     const e = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
     const vertical = !sameRank(ba, bb);
     const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
-    const stub = Math.min(STANDOFF, Math.max(4, gap * 0.4));
+    const stub = Math.max(4, Math.min(END_STUB, gap * 0.5));
     const na = sideNormal(sa.side), nb = sideNormal(sb.side);
     const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
     const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
@@ -972,7 +982,7 @@ function routeRelationships(svg: string): string {
     // stands off by `stub`. The gap*0.4 clamp keeps stubs from overshooting in a
     // narrow rank gap (the wide-but-shallow ORDER->LINE_ITEM case, 8px gap).
     const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
-    const stub = Math.min(STANDOFF, Math.max(4, gap * 0.4));
+    const stub = Math.max(4, Math.min(END_STUB, gap * 0.5));
     const na = sideNormal(sa.side), nb = sideNormal(sb.side);
     const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
     const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
@@ -1050,18 +1060,142 @@ function pathMidpoint(d: string): Pt | null {
   return pts[pts.length - 1];
 }
 
+/// x-extent [minX, maxX] of a path `d` string. Walks every command (absolute
+/// and relative M/L/H/V/C/S/Q/T/A/Z) and includes control points, so the result
+/// is a conservative bound on the glyph's horizontal reach. Used to anchor
+/// crow's-foot markers entirely outside their line endpoint (see scaleMarkers).
+function pathXExtent(d: string): [number, number] {
+  let minX = Infinity, maxX = -Infinity;
+  let x = 0, y = 0;
+  const add = (v: number) => {
+    if (!Number.isFinite(v)) return;
+    if (v < minX) minX = v;
+    if (v > maxX) maxX = v;
+  };
+  const re = /([MmLlHhVvCcSsQqTtAaZz])([^MmLlHhVvCcSsQqTtAaZz]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(d)) !== null) {
+    const cmd = m[1];
+    const nums = (m[2].match(/-?\d*\.?\d+(?:e-?\d+)?/g) || []).map(parseFloat);
+    let j = 0;
+    const n = () => nums[j++];
+    switch (cmd) {
+      case 'M': while (j < nums.length) { x = n(); y = n(); add(x); } break;
+      case 'm': while (j < nums.length) { x += n(); y += n(); add(x); } break;
+      case 'L': while (j < nums.length) { x = n(); y = n(); add(x); } break;
+      case 'l': while (j < nums.length) { x += n(); y += n(); add(x); } break;
+      case 'H': while (j < nums.length) { x = n(); add(x); } break;
+      case 'h': while (j < nums.length) { x += n(); add(x); } break;
+      case 'V': while (j < nums.length) { y = n(); } break;
+      case 'v': while (j < nums.length) { y += n(); } break;
+      case 'C': while (j < nums.length) { const a = n(); n(); const c = n(); n(); const e = n(), g = n(); add(a); add(c); add(e); x = e; y = g; } break;
+      case 'c': while (j < nums.length) { const a = x + n(); n(); const c = x + n(); n(); const e = x + n(), g = y + n(); add(a); add(c); add(e); x = e; y = g; } break;
+      case 'S': while (j < nums.length) { const a = n(); n(); const c = n(), dd = n(); add(a); add(c); x = c; y = dd; } break;
+      case 's': while (j < nums.length) { const a = x + n(); n(); const c = x + n(), dd = y + n(); add(a); add(c); x = c; y = dd; } break;
+      case 'Q': while (j < nums.length) { const a = n(); n(); const c = n(), dd = n(); add(a); add(c); x = c; y = dd; } break;
+      case 'q': while (j < nums.length) { const a = x + n(); n(); const c = x + n(), dd = y + n(); add(a); add(c); x = c; y = dd; } break;
+      case 'T': while (j < nums.length) { x = n(); y = n(); add(x); } break;
+      case 't': while (j < nums.length) { x += n(); y += n(); add(x); } break;
+      case 'A': while (j < nums.length) { n(); n(); n(); n(); n(); const c = n(), dd = n(); add(c); x = c; y = dd; } break;
+      case 'a': while (j < nums.length) { n(); n(); n(); n(); n(); const c = x + n(), dd = y + n(); add(c); x = c; y = dd; } break;
+      default: break; // Z/z: nothing to measure.
+    }
+  }
+  return [minX, maxX];
+}
+
+/// Horizontal extent [minX, maxX] of all geometry inside a marker's children.
+/// Covers <path d>, <circle cx r>, <ellipse cx rx>, <line x1 x2> and <rect x>.
+function markerGlyphExtent(inner: string): [number, number] {
+  let minX = Infinity, maxX = -Infinity;
+  const add = (v: number) => {
+    if (!Number.isFinite(v)) return;
+    if (v < minX) minX = v;
+    if (v > maxX) maxX = v;
+  };
+  for (const m of inner.matchAll(/<circle\b[^>]*\bcx="(-?[\d.]+)"[^>]*\br="(-?[\d.]+)"/g)) {
+    const cx = parseFloat(m[1]), r = parseFloat(m[2]); add(cx - r); add(cx + r);
+  }
+  for (const m of inner.matchAll(/<ellipse\b[^>]*\bcx="(-?[\d.]+)"[^>]*\brx="(-?[\d.]+)"/g)) {
+    const cx = parseFloat(m[1]), rx = parseFloat(m[2]); add(cx - rx); add(cx + rx);
+  }
+  for (const m of inner.matchAll(/<line\b[^>]*\bx1="(-?[\d.]+)"/g)) add(parseFloat(m[1]));
+  for (const m of inner.matchAll(/<line\b[^>]*\bx2="(-?[\d.]+)"/g)) add(parseFloat(m[2]));
+  for (const m of inner.matchAll(/<rect\b[^>]*\bx="(-?[\d.]+)"/g)) add(parseFloat(m[1]));
+  for (const m of inner.matchAll(/<path\b[^>]*\bd="([^"]*)"/g)) {
+    const [a, b] = pathXExtent(m[1]); add(a); add(b);
+  }
+  return [minX, maxX];
+}
+
+/// Swap the horizontal position of the attribute `type` and `keys` columns inside
+/// one entity node group so the key column (PK/FK/UK) renders first. mermaid lays
+/// attributes out as `type | name | keys | comment`; the requirement is `keys |
+/// name | type | comment`. The two x values are constant per entity across rows
+/// and the set of x positions is preserved, so the column regions (defined by the
+/// vertical `divider` lines) and the box geometry are untouched — only the text
+/// labels move between the existing regions. No-op when either column is absent
+/// or its x is not constant.
+function swapTypeKeysInEntity(inner: string): string {
+  const typeX = [...inner.matchAll(/class="label attribute-type" transform="translate\(([-\d.]+),/g)].map((m) => m[1]);
+  const keysX = [...inner.matchAll(/class="label attribute-keys" transform="translate\(([-\d.]+),/g)].map((m) => m[1]);
+  if (!typeX.length || !keysX.length) return inner;
+  if (new Set(typeX).size !== 1 || new Set(keysX).size !== 1) return inner;
+  const t = typeX[0], k = keysX[0];
+  if (t === k) return inner;
+  let out = inner.replace(
+    /(class="label attribute-type" transform="translate\()[-\d.]+/g,
+    `$1${k}`,
+  );
+  out = out.replace(
+    /(class="label attribute-keys" transform="translate\()[-\d.]+/g,
+    `$1${t}`,
+  );
+  return out;
+}
+
+/// Apply `swapTypeKeysInEntity` to every entity node group in the SVG. Entity
+/// groups are matched by their `…-entity-…` id; the matching `</g>` is found by
+/// counting nested `<g>`/`</g>` so the (heavily nested) group is captured whole.
+function reorderAttributeColumns(svg: string): string {
+  const edits: Array<[number, number, string]> = [];
+  const startRe = /<g\b[^>]*class="node[^"]*"[^>]*id="[^"]*-entity-[^"]*"[^>]*>/g;
+  let m: RegExpExecArray | null;
+  while ((m = startRe.exec(svg)) !== null) {
+    const start = m.index;
+    let depth = 0, end = start;
+    const tagRe = /<g\b|<\/g>/g;
+    tagRe.lastIndex = start;
+    let t: RegExpExecArray | null;
+    while ((t = tagRe.exec(svg)) !== null) {
+      if (t[0] === '<g') depth++;
+      else { depth--; if (depth === 0) { end = t.index + t[0].length; break; } }
+    }
+    const inner = svg.slice(start, end);
+    const swapped = swapTypeKeysInEntity(inner);
+    if (swapped !== inner) edits.push([start, end, swapped]);
+  }
+  edits.sort((a, b) => b[0] - a[0]);
+  let out = svg;
+  for (const [s, e, txt] of edits) out = out.slice(0, s) + txt + out.slice(e);
+  return out;
+}
+
 /// Shrink mermaid's crow's-foot markers to a fixed, reference-like size (see
-/// MARKER_SCALE). Each marker gains a viewBox equal to its nominal
-/// markerWidth/Height (so its glyph content keeps fitting) and switches to
-/// `userSpaceOnUse`; the nominal size is then multiplied by MARKER_SCALE.
+/// MARKER_SCALE) and re-anchor each glyph so it sits entirely outside its line
+/// endpoint. Each marker gains a viewBox equal to its nominal markerWidth/Height
+/// (so its glyph content keeps fitting) and switches to `userSpaceOnUse`; the
+/// nominal size is then multiplied by MARKER_SCALE. refX is rewritten from the
+/// glyph's horizontal extent (End → maxX, Start → minX) so the glyph's tip/near
+/// edge lands on the anchor instead of straddling it.
 function scaleMarkers(svg: string): string {
-  return svg.replace(/<marker\b[^>]*>/g, (tag) => {
-    const w = /markerWidth="([\d.]+)"/.exec(tag);
-    const h = /markerHeight="([\d.]+)"/.exec(tag);
-    if (!w || !h) return tag;
+  return svg.replace(/<marker\b([^>]*)>([\s\S]*?)<\/marker>/g, (full, attrs: string, inner: string) => {
+    const w = /markerWidth="([\d.]+)"/.exec(attrs);
+    const h = /markerHeight="([\d.]+)"/.exec(attrs);
+    if (!w || !h) return full;
     const mw = parseFloat(w[1]), mh = parseFloat(h[1]);
-    if (!(mw > 0) || !(mh > 0)) return tag;
-    let out = tag;
+    if (!(mw > 0) || !(mh > 0)) return full;
+    let out = `<marker${attrs}>`;
     if (!/\bviewBox=/.test(out)) out = out.replace(/>/, ` viewBox="0 0 ${mw} ${mh}">`);
     out = out.replace(/markerWidth="[\d.]+"/, `markerWidth="${f(mw * MARKER_SCALE)}"`);
     out = out.replace(/markerHeight="[\d.]+"/, `markerHeight="${f(mh * MARKER_SCALE)}"`);
@@ -1070,7 +1204,27 @@ function scaleMarkers(svg: string): string {
     } else {
       out = out.replace(/>/, ' markerUnits="userSpaceOnUse">');
     }
-    return out;
+    // Anchor the glyph entirely OUTSIDE the line endpoint. mermaid's default
+    // refX lets the glyph straddle the anchor, so once edges are lifted above
+    // nodes (liftEdgesAboveNodes) the overhanging part renders on top of the
+    // entity box. For an End marker the glyph's far (max-x) edge is its tip, so
+    // refX = maxX puts the tip on the anchor and the body trails back along the
+    // line; for a Start marker refX = minX puts the near edge on the anchor and
+    // the body runs forward. This matches the reference render, whose head paths
+    // are origin-anchored with the body at x <= 0.
+    const idm = /id="([^"]*)"/.exec(attrs);
+    const id = idm ? idm[1] : '';
+    const isEnd = /End$/.test(id);
+    const isStart = /Start$/.test(id);
+    if (isEnd || isStart) {
+      const [minX, maxX] = markerGlyphExtent(inner);
+      const refX = isEnd ? maxX : minX;
+      if (Number.isFinite(refX)) {
+        if (/\brefX=/.test(out)) out = out.replace(/refX="[-\d.]+"/, `refX="${f(refX)}"`);
+        else out = out.replace(/>/, ` refX="${f(refX)}">`);
+      }
+    }
+    return out + inner + '</marker>';
   });
 }
 
@@ -1202,7 +1356,10 @@ export function stripErNotes(source: string): string {
 /// so flowchart/sequence/etc. `.outer-path` nodes are never touched.
 export function applyErShapeFixes(svg: string): string {
   if (!/\berDiagram\b/.test(svg)) return svg;
-  let out = fixEntityBoxes(svg);
+  // Pure label permutation (PK column first); geometry-independent, so it runs
+  // before any box/edge pass.
+  let out = reorderAttributeColumns(svg);
+  out = fixEntityBoxes(out);
   out = separateBoxes(out);
   // Move entities to open connector corridors (plans/007 revision), re-settling
   // box-box overlaps between sweeps because a nudge can create one. Stops as

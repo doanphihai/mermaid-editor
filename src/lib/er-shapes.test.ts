@@ -117,11 +117,12 @@ describe("applyErShapeFixes", () => {
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-D-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
     // Different ranks -> vertical attachment. The obstacle-aware router (plans/007)
-    // leaves A along a 16px perpendicular stub, runs horizontally at the stub-tip
-    // y (129.875, clear of A's inflated box), then drops onto D's top edge. Both
-    // corners rounded with radius 8; the line never crosses either box.
+    // leaves A's bottom-centre vertically and, because D sits far below, turns
+    // horizontally at the end-stub y (203.875, 18px above D's top edge) before
+    // dropping onto D. Both corners rounded with radius 8 and both stay clear of
+    // the endpoint marker zones; the line never crosses either box.
     expect(d).toBe(
-      "M100 113.875 L100 121.875 Q100 129.875 108 129.875 L242 129.875 Q250 129.875 250 137.875 L250 221.875"
+      "M100 113.875 L100 195.875 Q100 203.875 108 203.875 L242 203.875 Q250 203.875 250 211.875 L250 221.875"
     );
   });
 
@@ -140,11 +141,12 @@ describe("applyErShapeFixes", () => {
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
     // The two boxes start 8px apart vertically; the separation pass first opens
-    // that to BOX_GAP (24), then the router leaves A's bottom-centre vertically,
-    // runs horizontally at the stub-tip y, and drops onto B's top edge. Both
-    // corners rounded; the line never crosses either box.
+    // that to BOX_GAP (24), then the router leaves A's bottom-centre and B's
+    // top-centre vertically, the two stubs (12px each, clamped to gap*0.5) meeting
+    // at the elbow y (117.875) in the middle of the rank gap. Both corners rounded
+    // with radius 8 and clear of the marker zones; the line never crosses either box.
     expect(d).toBe(
-      "M100 105.875 L100 110.675 Q100 115.475 104.8 115.475 L212.8 115.475 Q220 115.475 220 122.675 L220 129.875"
+      "M100 105.875 L100 111.875 Q100 117.875 106 117.875 L214 117.875 Q220 117.875 220 123.875 L220 129.875"
     );
   });
 
@@ -241,9 +243,49 @@ describe("marker size, label placement, paint order", () => {
     expect(tag).toContain('markerWidth="13.5"');
     expect(tag).toContain('markerHeight="13.5"');
     expect(tag).toContain('markerUnits="userSpaceOnUse"');
-    // The anchor is preserved: refX/refY stay in viewBox units.
-    expect(tag).toContain('refX="0"');
+    // refY is preserved; refX is re-anchored from the glyph extent (see below).
     expect(tag).toContain('refY="9"');
+  });
+
+  /// Head anchoring: mermaid's default refX lets the glyph straddle the line
+  /// endpoint, so once edges are lifted above nodes the overhang paints on the
+  /// entity box. scaleMarkers rewrites refX from the glyph's horizontal extent —
+  /// End → maxX (tip on the anchor, body trails back), Start → minX (near edge on
+  /// the anchor, body runs forward) — matching the reference render's origin-
+  /// anchored head paths.
+  const HEAD_SVG =
+    `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
+    `<marker id="er_a_onlyOneEnd" refX="18" refY="9" markerWidth="18" markerHeight="18" orient="auto">` +
+    `<path d="M3,0 L3,18 M9,0 L9,18"></path></marker>` +
+    `<marker id="er_a_onlyOneStart" refX="0" refY="9" markerWidth="18" markerHeight="18" orient="auto">` +
+    `<path d="M9,0 L9,18 M15,0 L15,18"></path></marker>` +
+    `</defs></svg>`;
+
+  it("anchors an End marker's tip on the endpoint (refX = glyph maxX)", () => {
+    const out = applyErShapeFixes(HEAD_SVG);
+    const tag = /<marker id="er_a_onlyOneEnd"[^>]*>/.exec(out)![0];
+    // Glyph spans x 3..9; End → refX = maxX = 9.
+    expect(tag).toContain('refX="9"');
+  });
+
+  it("anchors a Start marker's near edge on the endpoint (refX = glyph minX)", () => {
+    const out = applyErShapeFixes(HEAD_SVG);
+    const tag = /<marker id="er_a_onlyOneStart"[^>]*>/.exec(out)![0];
+    // Glyph spans x 9..15; Start → refX = minX = 9.
+    expect(tag).toContain('refX="9"');
+  });
+
+  it("anchors a circle+foot glyph by its full extent (zeroOrMoreEnd)", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
+      `<marker id="er_a_zeroOrMoreEnd" refX="39" refY="18" markerWidth="57" markerHeight="36" orient="auto">` +
+      `<circle fill="white" cx="9" cy="18" r="6"></circle>` +
+      `<path d="M21,18 Q39,0 57,18 Q39,36 21,18"></path></marker>` +
+      `</defs></svg>`;
+    const out = applyErShapeFixes(svg);
+    const tag = /<marker id="er_a_zeroOrMoreEnd"[^>]*>/.exec(out)![0];
+    // Circle spans 3..15, lens spans 21..57 → extent [3,57]; End → refX = 57.
+    expect(tag).toContain('refX="57"');
   });
 
   /// An edge label whose transform drifted (mermaid positions labels on the
@@ -304,6 +346,60 @@ describe("marker size, label placement, paint order", () => {
     const out = applyErShapeFixes(svg);
     // liftEdgesAboveNodes must not move anything: nodes stay before edgePaths.
     expect(out.indexOf('<g class="node"')).toBeLessThan(out.indexOf('<g class="edgePaths"'));
+  });
+});
+
+/// The attribute columns must render key-first: mermaid lays them out
+/// `type | name | keys | comment`, but the requirement is `keys | name | type |
+/// comment`. reorderAttributeColumns swaps the constant type/keys x positions
+/// inside each entity group, leaving name/comment and the divider regions alone.
+describe("attribute column reorder (PK first)", () => {
+  /// One entity with a single attribute row. type sits at x=-50, keys at x=60.
+  function entityWithAttrs(id: string, tx: number, ty: number): string {
+    return (
+      `<g class="node default core" id="${id}" transform="translate(${tx},${ty})">` +
+      `<g class="outer-path">` +
+      `<path d="${SMALL_BOX}" fill="#ffffff" stroke="none"/>` +
+      `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/>` +
+      `</g>` +
+      `<g class="label attribute-type" transform="translate(-50,10)"><p>text</p></g>` +
+      `<g class="label attribute-name" transform="translate(0,10)"><p>id</p></g>` +
+      `<g class="label attribute-keys" transform="translate(60,10)"><p>PK</p></g>` +
+      `<g class="label attribute-comment" transform="translate(90,10)"><p></p></g>` +
+      `</g>`
+    );
+  }
+  const ATTR_SVG =
+    `<svg class="erDiagram" viewBox="0 0 200 200">` +
+    entityWithAttrs("er-entity-A-0", 100, 100) +
+    `</svg>`;
+
+  const xOf = (svg: string, col: string): number =>
+    parseFloat(
+      new RegExp(`class="label attribute-${col}" transform="translate\\(([-\\d.]+),`).exec(svg)![1]
+    );
+
+  it("moves the keys column to the type column's x (key renders first)", () => {
+    const out = applyErShapeFixes(ATTR_SVG);
+    // type was at -50, keys at 60; after the swap type→60, keys→-50.
+    expect(xOf(out, "type")).toBe(60);
+    expect(xOf(out, "keys")).toBe(-50);
+  });
+
+  it("leaves name and comment columns untouched", () => {
+    const out = applyErShapeFixes(ATTR_SVG);
+    expect(xOf(out, "name")).toBe(0);
+    expect(xOf(out, "comment")).toBe(90);
+  });
+
+  it("is a no-op when an entity has no attribute columns", () => {
+    // A plain entity (no attribute-* labels) must be unchanged by the pass.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 200 200">` +
+      `<g class="node" id="er-entity-B-0" transform="translate(50,50)">` +
+      `<g class="outer-path"><path d="${SMALL_BOX}" fill="#fff" stroke="none"/>` +
+      `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/></g></g></svg>`;
+    expect(applyErShapeFixes(svg)).toContain('id="er-entity-B-0"');
   });
 });
 

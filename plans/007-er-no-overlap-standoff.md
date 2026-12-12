@@ -130,3 +130,48 @@ appears. It only touches attribute lines (`type name …`) inside entity blocks,
 leaving relationship labels (`: "has"`) and `%%` comments intact. Wired into
 `renderMermaid` (ER-guarded) and the headless harness. Verified: live `big`
 shows attribute names but zero note strings.
+
+## Rendering polish: stub, markers, PK column, nudge bound
+
+Four user-reported defects, each fixed in `src/lib/er-shapes.ts`:
+
+1. **Elbow corners crowding the head/tail markers.** The stub (start→first
+   corner) could be as short as 4px, so a rounded elbow sat inside the marker
+   zone at the line ends. Fix: `END_STUB = 18` and the stub formula at both
+   sites (`clearCorridors`, `routeRelationships`) becomes
+   `max(4, min(END_STUB, gap * 0.5))` — a longer stub when the gap allows,
+   clamped to half the gap so facing stubs never cross in narrow ranks.
+2. **Connector head rendered wrong once edges were lifted above nodes.** With
+   `liftEdgesAboveNodes` the misplaced head glyph became visible. Root cause:
+   mermaid's markers anchor at `refX` but the glyph body is not centred on it.
+   Fix: `scaleMarkers` now measures each marker's path x-extent
+   (`pathXExtent`/`markerGlyphExtent`) and rewrites `refX` to the glyph max-x
+   for End markers and min-x for Start markers (refY untouched), so the tip sits
+   exactly on the box edge and the glyph extends backward away from the box —
+   matching the Miro reference (`notes/big-er-rendered.svg`). All 8 live
+   markers re-anchored: onlyOne 0→9, zeroOrOne 18→9, oneOrMore 18→0,
+   zeroOrMore 18→0 (Start) / 39→57 (End).
+3. **PK not in the first attribute column.** Mermaid emits per-row label groups
+   ordered type | name | keys | comment with constant per-entity x. Fix:
+   `swapTypeKeysInEntity` + `reorderAttributeColumns` (first pipeline pass)
+   swap the type↔keys x values, preserving the x set so dividers/box geometry
+   are untouched. Live `plume_site`: keys −95.4 < name −41.0 < type 53.8.
+4. **`plume_site` over-moved by corridor clearing.** `MAX_NUDGE` 160→96 so a
+   box cannot drift as far; live `plume_site` now sits 1037px from its nearest
+   neighbour instead of migrating away from the cluster.
+
+## Verification (polish)
+
+- `npx vitest run` 39/39 (27 in `er-shapes.test.ts`, incl. new marker-extent and
+  PK-column tests); `cargo test --lib` 7/7; `npm run build` ✓.
+- Live `big` (CDP, real text measurement), clean geometry check:
+  - **0** real direction-change corners within 12px of an endpoint; global min
+    corner-to-endpoint distance 15.2px (was 8.0/16.0) — elbows clear the markers.
+  - **0** Euclidean standoff violations < 15.5px from any non-endpoint box.
+  - `plume_site` nearest neighbour 1037px — no longer over-moved.
+  - Head raster (zeroOrMoreEnd at plume top edge): tip on the box edge, glyph
+    fanning backward along the line, no overshoot into the box.
+- Note: `verify-overlap.mjs` still reports 5 "pad=16" hits on live `big`; these
+  are corner artefacts of its rectangle `inBox` test — each point is inside the
+  16px-expanded rect but at Euclidean distance ≥ 16 (16.0–19.3px), so the
+  standoff requirement is met. The Euclidean check above is authoritative.
