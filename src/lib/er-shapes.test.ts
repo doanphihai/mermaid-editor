@@ -10,7 +10,7 @@
 /// The post-processor (src/lib/er-shapes.ts) must:
 ///  1. be a no-op for non-ER diagrams,
 ///  2. grow small boxes to a 207x92 minimum, top edge fixed (growth downward),
-///  3. round every box corner (radius 6) on both outer-path paths,
+///  3. round every box corner (radius 8) on both outer-path paths,
 ///  4. re-span dividers to the new extents (horizontals full width, vertical
 ///     column separator down to the new bottom),
 ///  5. snap relationship endpoints to edge midpoints (rank-based), round elbows
@@ -60,12 +60,14 @@ describe("applyErShapeFixes", () => {
   it("grows a small box to the 207x92 minimum, top edge fixed", () => {
     const out = applyErShapeFixes(ER_SVG);
     const d = /<g class="outer-path"[\s\S]*?<path[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // Top edge stays at the original y0 = -28.125 (top-anchored growth).
-    expect(d).toContain("M-97.5 -28.125");
+    // Top edge stays at the original y0 = -28.125 (top-anchored growth). The
+    // M point is x0 + radius = -103.5 + 8 = -95.5.
+    expect(d).toContain("M-95.5 -28.125");
     // New half-width 103.5 (= 207/2) and new bottom 63.875 (= -28.125 + 92).
-    expect(d).toContain("Q103.5 -28.125 103.5 -22.125");
-    expect(d).toContain("L103.5 57.875");
-    expect(d).toContain("Q103.5 63.875 97.5 63.875");
+    // Straight edge runs from y0+r to y1-r = 55.875.
+    expect(d).toContain("Q103.5 -28.125 103.5 -20.125");
+    expect(d).toContain("L103.5 55.875");
+    expect(d).toContain("Q103.5 63.875 95.5 63.875");
     expect(d.endsWith("Z")).toBe(true);
   });
 
@@ -112,9 +114,9 @@ describe("applyErShapeFixes", () => {
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-D-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
     // Different ranks -> vertical attachment -> vertical-first elbow at the
-    // mid-rank y (167.875), both corners rounded with radius 6.
+    // mid-rank y (167.875), both corners rounded with radius 8.
     expect(d).toBe(
-      "M100 113.875 L100 161.875 Q100 167.875 106 167.875 L244 167.875 Q250 167.875 250 173.875 L250 221.875"
+      "M100 113.875 L100 159.875 Q100 167.875 108 167.875 L242 167.875 Q250 167.875 250 175.875 L250 221.875"
     );
   });
 
@@ -133,7 +135,8 @@ describe("applyErShapeFixes", () => {
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
     // A bottom-centre (100, 113.875) -> B top-centre (220, 121.875); elbow at
-    // mid-y 117.875 with radius clamped to 2 (segments are only 4px long).
+    // mid-y 117.875 with radius clamped to 2 (the vertical stub is only 4px
+    // long), so each corner keeps a short straight tail into the endpoint.
     expect(d).toBe(
       "M100 113.875 L100 115.875 Q100 117.875 102 117.875 L218 117.875 Q220 117.875 220 119.875 L220 121.875"
     );
@@ -145,5 +148,71 @@ describe("applyErShapeFixes", () => {
     expect(out).toContain('viewBox="-11.5 13.875 523 308"');
     expect(out).toContain("max-width: none");
     expect(out).not.toContain("max-width:200px");
+  });
+});
+
+describe("distributed attachment + line jumps", () => {
+  /// A at top; B and C both below it on a lower rank, so both attach to A's
+  /// bottom edge. B is left of C, so B's endpoint must fan to the left of C's.
+  const FAN_SVG =
+    `<svg class="erDiagram" viewBox="0 0 600 400">` +
+    node("er-entity-A-0", 300, 50) +
+    node("er-entity-B-1", 200, 300) +
+    node("er-entity-C-2", 400, 300) +
+    `<path class="relationshipLine" data-id="id_entity-A-0_entity-B-1_0" d="M300,114 L200,236" stroke="#333" fill="none"/>` +
+    `<path class="relationshipLine" data-id="id_entity-A-0_entity-C-2_1" d="M300,114 L400,236" stroke="#333" fill="none"/>` +
+    `</svg>`;
+
+  it("fans two connectors on one edge to different points, ordered by target", () => {
+    const out = applyErShapeFixes(FAN_SVG);
+    const d0 = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    const d1 = /data-id="id_entity-A-0_entity-C-2_1"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    const x0 = parseFloat(/^M([-\d.]+)/.exec(d0)![1]);
+    const x1 = parseFloat(/^M([-\d.]+)/.exec(d1)![1]);
+    // Not stacked at the midpoint (A.cx = 300) and not at each other.
+    expect(x0).not.toBe(300);
+    expect(x1).not.toBe(300);
+    expect(x0).not.toBe(x1);
+    // Ordered by the target's cross coordinate: B (cx 200) left of C (cx 400).
+    expect(x0).toBeLessThan(x1);
+  });
+
+  it("keeps a single connector at the edge midpoint", () => {
+    const out = applyErShapeFixes(ER_SVG);
+    const d = /data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // CUSTOMER bottom midpoint is x=100 (its centre x); unchanged from before.
+    expect(d.startsWith("M100 ")).toBe(true);
+  });
+
+  /// A vertical connector (A above B, x=150) crossed by a horizontal one
+  /// (C left, D right, y=200). The horizontal line is later in document order,
+  /// so it carries the hop; the vertical line stays continuous.
+  const CROSS_SVG =
+    `<svg class="erDiagram" viewBox="0 0 400 400">` +
+    node("er-entity-A-0", 150, 50) +
+    node("er-entity-B-1", 150, 300) +
+    node("er-entity-C-2", 0, 200) +
+    node("er-entity-D-3", 300, 200) +
+    `<path class="relationshipLine" data-id="id_entity-A-0_entity-B-1_0" d="M150,114 L150,236" stroke="#333" fill="none"/>` +
+    `<path class="relationshipLine" data-id="id_entity-C-2_entity-D-3_1" d="M104,200 L196,200" stroke="#333" fill="none"/>` +
+    `</svg>`;
+
+  it("draws a hop arc on the later line where two connectors cross", () => {
+    const out = applyErShapeFixes(CROSS_SVG);
+    const dHop = /data-id="id_entity-C-2_entity-D-3_1"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    const dFlat = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // The higher-index (horizontal) line lifts over the crossing with a
+    // semicircular arc bulging upward (sweep 1 for a rightward run).
+    expect(dHop).toContain("A8 8 0 0 1");
+    // The lower-index (vertical) line is untouched — no hop.
+    expect(dFlat).not.toContain("A");
+  });
+
+  it("adds no hop where connectors do not cross", () => {
+    const out = applyErShapeFixes(FAN_SVG);
+    const d0 = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    const d1 = /data-id="id_entity-A-0_entity-C-2_1"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    expect(d0).not.toContain("A");
+    expect(d1).not.toContain("A");
   });
 });

@@ -8,8 +8,10 @@
 ///   2. Relationship lines use `curve: "basis"` (a bezier) with sharp elbows.
 ///      The reference uses straight, orthogonal segments with rounded elbows.
 ///   3. Relationship-line endpoints land inside / at the corner of the entity
-///      boxes. The reference attaches them at the MIDPOINT of the box edge so the
-///      crow's-foot markers sit right on the border.
+///      boxes, and every connector on one edge stacks at the edge midpoint. The
+///      reference attaches them right on the border; we snap them to the edge,
+///      fan several connectors on one side out along it, and draw a semicircular
+///      hop where connectors cross.
 ///   4. Entities shrink to fit their content with no floor. The reference boxes
 ///      have a comfortable default size (~207x92 CSS) with extra bottom
 ///      whitespace, so we enforce a minimum box size (top edge fixed, growth
@@ -27,9 +29,19 @@
 /// diagram types (flowchart nodes, etc.).
 
 /// Corner radius (mermaid local units ~= CSS px at scale 1) for entity boxes and
-/// relationship-line elbows. Sampled from the reference PNGs: the top-left arc of
-/// ER2 spans ~10px at 1.5x DPR ~= 6.7 CSS px, so 6 is the closest clean value.
-const CORNER_RADIUS = 6;
+/// relationship-line elbows. The Miro reference export (`notes/big-er-rendered.svg`)
+/// uses rx="8" rects and radius-8 quadratic elbows, so 8 is the target.
+const CORNER_RADIUS = 8;
+
+/// Radius of the semicircular "hop" (line jump) drawn where two connectors
+/// cross. Matches the elbow radius so a hop reads as part of the same line
+/// language as the rounded corners.
+const HOP_RADIUS = 8;
+
+/// Corner margin, as a fraction of the side length, used when fanning several
+/// connectors along one entity edge so attachment points never sit on a rounded
+/// corner.
+const SIDE_INSET_FRACTION = 0.25;
 
 /// Minimum entity box size, matching the reference renders (ER2 box1 is
 /// 310x138 device px at 1.5x DPR ~= 207x92 CSS px).
@@ -159,24 +171,52 @@ function sameRank(ba: GBox, bb: GBox): boolean {
   return Math.abs(ba.cy - bb.cy) < 1;
 }
 
-/// Edge midpoints for a relationship between two boxes.
+/// Which edge of `box` a relationship to `other` attaches to, plus the *cross*
+/// coordinate used to order a fan of connectors on that edge: the other box's
+/// centre x for a vertical (bottom/top) attachment, centre y for a horizontal
+/// (left/right) one.
 ///
 /// mermaid's ER layout is rank-based (top-to-bottom): entities on the same rank
 /// share a centre y and connect left/right; entities on different ranks connect
 /// bottom/top. Nearest-edge-midpoint snapping is unreliable once boxes are
 /// resized (the old inside-box endpoint can end up closest to the wrong edge),
 /// so we decide by rank instead.
-function attachPoints(ba: GBox, bb: GBox): [Pt, Pt] {
-  if (sameRank(ba, bb)) {
+type Side = "top" | "bottom" | "left" | "right";
+
+function attachSide(box: GBox, other: GBox): { side: Side; cross: number } {
+  if (sameRank(box, other)) {
     // same rank -> horizontal attachment
-    return ba.cx < bb.cx
-      ? [[ba.x1, ba.cy], [bb.x0, bb.cy]]
-      : [[ba.x0, ba.cy], [bb.x1, bb.cy]];
+    return box.cx < other.cx
+      ? { side: "right", cross: other.cy }
+      : { side: "left", cross: other.cy };
   }
   // different ranks -> vertical attachment
-  return ba.cy < bb.cy
-    ? [[ba.cx, ba.y1], [bb.cx, bb.y0]]
-    : [[ba.cx, ba.y0], [bb.cx, bb.y1]];
+  return box.cy < other.cy
+    ? { side: "bottom", cross: other.cx }
+    : { side: "top", cross: other.cx };
+}
+
+/// Point on `box`'s `side` edge at distance `off` from that edge's start
+/// (left/top corner for horizontal edges, top/left corner for vertical edges).
+function sidePoint(box: GBox, side: Side, off: number): Pt {
+  switch (side) {
+    case "bottom": return [box.x0 + off, box.y1];
+    case "top": return [box.x0 + off, box.y0];
+    case "right": return [box.x1, box.y0 + off];
+    case "left": return [box.x0, box.y0 + off];
+  }
+}
+
+/// Evenly spread `n` attachment points along a side of length `sideLen`, with a
+/// corner inset so no point sits on a rounded corner. n == 1 returns the
+/// midpoint, so single-connector sides are byte-for-byte identical to the old
+/// midpoint behaviour.
+function distributeOffsets(n: number, sideLen: number): number[] {
+  if (n <= 1) return [sideLen / 2];
+  const inset = Math.min(sideLen * SIDE_INSET_FRACTION, sideLen / 2 - CORNER_RADIUS - 2);
+  const lo = inset, hi = sideLen - inset;
+  const step = (hi - lo) / (n - 1);
+  return Array.from({ length: n }, (_, i) => lo + step * i);
 }
 
 /// Orthogonal route between two edge midpoints: straight when aligned, else a
@@ -200,25 +240,88 @@ function routeEdges(s: Pt, e: Pt, vertical: boolean): Pt[] {
   return [s, [xm, s[1]], [xm, e[1]], e];
 }
 
-/// Polyline -> path with each interior corner replaced by a radius-r quadratic
-/// arc, so elbows are rounded instead of sharp. The radius is clamped per
-/// corner to half the length of each adjacent segment, so short middle segments
-/// (e.g. an 8px rank gap) don't produce overlapping arcs that double back.
-function roundedPolyline(pts: Pt[], r: number): string {
-  if (pts.length < 2) return "";
-  let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const a = pts[i - 1], p = pts[i], b = pts[i + 1];
-    let ix = p[0] - a[0], iy = p[1] - a[1];
-    let ox = b[0] - p[0], oy = b[1] - p[1];
-    const li = Math.hypot(ix, iy), lo = Math.hypot(ox, oy);
-    if (li === 0 || lo === 0) { d += ` L${f(p[0])} ${f(p[1])}`; continue; }
-    ix /= li; iy /= li; ox /= lo; oy /= lo;
-    const rr = Math.min(r, li / 2, lo / 2);
-    d += ` L${f(p[0] - ix * rr)} ${f(p[1] - iy * rr)} Q${f(p[0])} ${f(p[1])} ${f(p[0] + ox * rr)} ${f(p[1] + oy * rr)}`;
+/// A semicircular "hop" (line jump) on polyline segment `seg`, centred at `p`.
+type Hop = { seg: number; p: Pt };
+
+/// Proper segment-segment intersection point, or null when parallel/collinear
+/// or when the hit lies outside either segment.
+function segIntersect(p1: Pt, p2: Pt, p3: Pt, p4: Pt): Pt | null {
+  const d1x = p2[0] - p1[0], d1y = p2[1] - p1[1];
+  const d2x = p4[0] - p3[0], d2y = p4[1] - p3[1];
+  const den = d1x * d2y - d1y * d2x;
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((p3[0] - p1[0]) * d2y - (p3[1] - p1[1]) * d2x) / den;
+  const u = ((p3[0] - p1[0]) * d1y - (p3[1] - p1[1]) * d1x) / den;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return [p1[0] + t * d1x, p1[1] + t * d1y];
+}
+
+/// Bulge direction for a hop on a segment with unit direction (ux, uy): rotate
+/// the direction -90°, then flip it to point "up" (negative y) for horizontal
+/// runs or "right" (positive x) for vertical runs, so hops are consistent.
+function hopNormal(ux: number, uy: number): Pt {
+  let nx = uy, ny = -ux;
+  if (Math.abs(ux) < 0.5) {
+    if (nx < 0) { nx = -nx; ny = -ny; }
+  } else if (ny > 0) {
+    nx = -nx; ny = -ny;
   }
-  const last = pts[pts.length - 1];
-  return d + ` L${f(last[0])} ${f(last[1])}`;
+  return [nx, ny];
+}
+
+/// SVG arc sweep flag that makes the arc bulge toward normal (nx, ny).
+function hopSweep(ux: number, uy: number, nx: number, ny: number): number {
+  return ux * ny - uy * nx < 0 ? 1 : 0;
+}
+
+/// Polyline -> path with each interior corner replaced by a radius-r quadratic
+/// arc (rounded elbows) and each hop in `hops` drawn as a semicircular `A`-arc
+/// that lifts the line over the crossing. The corner radius is clamped per
+/// corner to half the length of each adjacent segment, so short middle segments
+/// don't produce overlapping arcs that double back. With no hops this is
+/// byte-for-byte the old roundedPolyline output.
+function buildPath(pts: Pt[], hops: Hop[], r: number): string {
+  if (pts.length < 2) return "";
+  const bySeg = new Map<number, Hop[]>();
+  for (const h of hops) {
+    const arr = bySeg.get(h.seg) ?? [];
+    arr.push(h);
+    bySeg.set(h.seg, arr);
+  }
+  let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    let ux = b[0] - a[0], uy = b[1] - a[1];
+    const li = Math.hypot(ux, uy);
+    if (li === 0) continue;
+    ux /= li; uy /= li;
+    // Hops on this segment, ordered along it.
+    const segHops = (bySeg.get(i) ?? []).slice().sort(
+      (p, q) =>
+        (p.p[0] - a[0]) * ux + (p.p[1] - a[1]) * uy -
+        ((q.p[0] - a[0]) * ux + (q.p[1] - a[1]) * uy)
+    );
+    for (const h of segHops) {
+      const t = (h.p[0] - a[0]) * ux + (h.p[1] - a[1]) * uy;
+      const p1: Pt = [a[0] + ux * (t - r), a[1] + uy * (t - r)];
+      const p2: Pt = [a[0] + ux * (t + r), a[1] + uy * (t + r)];
+      const [nx, ny] = hopNormal(ux, uy);
+      d += ` L${f(p1[0])} ${f(p1[1])} A${r} ${r} 0 0 ${hopSweep(ux, uy, nx, ny)} ${f(p2[0])} ${f(p2[1])}`;
+    }
+    if (i < pts.length - 2) {
+      // Interior corner at b: round it with the incoming/outgoing directions.
+      const c = pts[i + 2];
+      let ox = c[0] - b[0], oy = c[1] - b[1];
+      const lo = Math.hypot(ox, oy);
+      if (lo === 0) { d += ` L${f(b[0])} ${f(b[1])}`; continue; }
+      ox /= lo; oy /= lo;
+      const rr = Math.min(r, li / 2, lo / 2);
+      d += ` L${f(b[0] - ux * rr)} ${f(b[1] - uy * rr)} Q${f(b[0])} ${f(b[1])} ${f(b[0] + ox * rr)} ${f(b[1] + oy * rr)}`;
+    } else {
+      d += ` L${f(b[0])} ${f(b[1])}`;
+    }
+  }
+  return d;
 }
 
 /// Enforce the minimum entity size and round every entity box.
@@ -273,14 +376,23 @@ function fixEntityBoxes(svg: string): string {
   return applyEdits(svg, edits);
 }
 
-/// Snap every relationship line's endpoints to entity edge midpoints and rebuild
-/// the line as straight/rounded-elbow segments.
+/// Snap every relationship line's endpoints onto entity edges and rebuild the
+/// line as straight/rounded-elbow segments, with two upgrades over the old
+/// midpoint snapping (see plans/006):
+///
+///   1. **Distributed attachment.** Endpoints are grouped by (entity, side); a
+///      side carrying several connectors fans them out along the edge, ordered
+///      by the other endpoint's cross coordinate, instead of stacking them all
+///      at the midpoint. A single connector still lands at the midpoint.
+///   2. **Line jumps.** Where two routed polylines cross, the later one (higher
+///      document order) gets a semicircular hop at the crossing so the overlap
+///      reads clearly.
 ///
 /// mermaid places endpoints inside the boxes (and the crow's-foot markers with
 /// them). Each `relationshipLine` carries `data-id="id_entity-A-i_entity-B-j_n"`,
 /// which maps to the two node groups (`<configId>-entity-A-i`). We look up both
-/// boxes, pick the edge midpoint nearest each original endpoint, and re-route.
-function attachEdgesAtMidpoints(svg: string): string {
+/// boxes and re-route.
+function routeRelationships(svg: string): string {
   const boxes = new Map<string, GBox>();
   for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
     const idm = /id="([^"]*)"/.exec(node.attrs);
@@ -293,22 +405,91 @@ function attachEdgesAtMidpoints(svg: string): string {
     const x1 = tr[0] + lb[2], y1 = tr[1] + lb[3];
     boxes.set(key, { x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 });
   }
-  return svg.replace(/<path\b[^>]*>/g, (tag) => {
-    if (!/relationshipLine/.test(tag)) return tag;
-    const dm = /\bd="([^"]*)"/.exec(tag);
-    const idm = /data-id="([^"]*)"/.exec(tag);
-    if (!dm || !idm) return tag;
+
+  // Collect relationship lines in document order.
+  const rels: { start: number; end: number; tag: string; d: string; ids: [string, string] }[] = [];
+  const tagRe = /<path\b[^>]*>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(svg)) !== null) {
+    if (!/relationshipLine/.test(m[0])) continue;
+    const dm = /\bd="([^"]*)"/.exec(m[0]);
+    const idm = /data-id="([^"]*)"/.exec(m[0]);
+    if (!dm || !idm) continue;
     const ids = parseRelIds(idm[1]);
-    if (!ids) return tag;
-    const ba = boxes.get(ids[0]), bb = boxes.get(ids[1]);
-    if (!ba || !bb) return tag;
-    const pts = pathPoints(dm[1]);
-    if (pts.length < 2) return tag;
-    const vertical = !sameRank(ba, bb);
-    const [s, e] = attachPoints(ba, bb);
-    const nd = roundedPolyline(routeEdges(s, e, vertical), CORNER_RADIUS);
-    return tag.replace(`d="${dm[1]}"`, `d="${nd}"`);
+    if (!ids) continue;
+    rels.push({ start: m.index, end: m.index + m[0].length, tag: m[0], d: dm[1], ids });
+  }
+  if (!rels.length) return svg;
+
+  // Pass 1: decide each endpoint's side and group them by (entity, side).
+  type End = { rel: number; end: 0 | 1; cross: number };
+  const groups = new Map<string, End[]>();
+  const sides: ({ side: Side; cross: number } | null)[][] = [];
+  const push = (key: string, e: End) => {
+    const arr = groups.get(key) ?? [];
+    arr.push(e);
+    groups.set(key, arr);
+  };
+  for (let i = 0; i < rels.length; i++) {
+    const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
+    if (!ba || !bb) { sides.push([null, null]); continue; }
+    const sa = attachSide(ba, bb), sb = attachSide(bb, ba);
+    sides.push([sa, sb]);
+    push(`${rels[i].ids[0]}|${sa.side}`, { rel: i, end: 0, cross: sa.cross });
+    push(`${rels[i].ids[1]}|${sb.side}`, { rel: i, end: 1, cross: sb.cross });
+  }
+
+  // Pass 2: fan each group out along its side, ordered by cross coordinate.
+  const offs = new Map<string, number>(); // `${rel}|${end}` -> offset along side
+  for (const [key, ends] of groups) {
+    ends.sort((a, b) => a.cross - b.cross);
+    const bar = key.lastIndexOf("|");
+    const box = boxes.get(key.slice(0, bar));
+    const side = key.slice(bar + 1) as Side;
+    if (!box) continue;
+    const sideLen = side === "left" || side === "right" ? box.y1 - box.y0 : box.x1 - box.x0;
+    const dist = distributeOffsets(ends.length, sideLen);
+    ends.forEach((e, i) => offs.set(`${e.rel}|${e.end}`, dist[i]));
+  }
+
+  // Route every relationship into a polyline.
+  const polys: Pt[][] = rels.map((rel, i) => {
+    const [sa, sb] = sides[i];
+    if (!sa || !sb) return [];
+    const ba = boxes.get(rel.ids[0])!, bb = boxes.get(rel.ids[1])!;
+    const s = sidePoint(ba, sa.side, offs.get(`${i}|0`)!);
+    const e = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
+    return routeEdges(s, e, !sameRank(ba, bb));
   });
+
+  // Crossings: for each pair, the higher-index line gets a hop at the crossing.
+  const hopList: Hop[][] = polys.map(() => []);
+  const nearEnd = (p: Pt, a: Pt, b: Pt) =>
+    Math.hypot(p[0] - a[0], p[1] - a[1]) < HOP_RADIUS + CORNER_RADIUS + 2 ||
+    Math.hypot(p[0] - b[0], p[1] - b[1]) < HOP_RADIUS + CORNER_RADIUS + 2;
+  for (let j = 1; j < polys.length; j++) {
+    for (let i = 0; i < j; i++) {
+      const A = polys[i], B = polys[j];
+      for (let ai = 0; ai < A.length - 1; ai++) {
+        for (let bi = 0; bi < B.length - 1; bi++) {
+          const p = segIntersect(A[ai], A[ai + 1], B[bi], B[bi + 1]);
+          if (!p || nearEnd(p, A[ai], A[ai + 1]) || nearEnd(p, B[bi], B[bi + 1])) continue;
+          // Skip if a hop already sits within two radii on this segment.
+          if (hopList[j].some((h) => h.seg === bi && Math.hypot(h.p[0] - p[0], h.p[1] - p[1]) < 2 * HOP_RADIUS)) continue;
+          hopList[j].push({ seg: bi, p });
+        }
+      }
+    }
+  }
+
+  // Emit.
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (let i = 0; i < rels.length; i++) {
+    if (!polys[i].length) continue;
+    const nd = buildPath(polys[i], hopList[i], CORNER_RADIUS);
+    edits.push({ start: rels[i].start, end: rels[i].end, text: rels[i].tag.replace(`d="${rels[i].d}"`, `d="${nd}"`) });
+  }
+  return applyEdits(svg, edits);
 }
 
 /// Recompute the viewBox (and drop the clipping `max-width`) from the real
@@ -350,7 +531,7 @@ function normalizeViewBox(svg: string): string {
 export function applyErShapeFixes(svg: string): string {
   if (!/\berDiagram\b/.test(svg)) return svg;
   let out = fixEntityBoxes(svg);
-  out = attachEdgesAtMidpoints(out);
+  out = routeRelationships(out);
   out = normalizeViewBox(out);
   return out;
 }

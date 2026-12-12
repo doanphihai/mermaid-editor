@@ -47,7 +47,22 @@ export const ER_THEME_VARIABLES: MermaidThemeVariables = {
 ///
 /// Selectors are scoped to `.erDiagram` (the class mermaid puts on the ER svg
 /// root) so they never touch other diagram types.
+///
+/// The stroke-width rules need `!important`: mermaid scopes its own rules with
+/// the per-diagram id (`#mmd-1 .relationshipLine { stroke-width:1px }`,
+/// `#mmd-1 .marker { stroke-width:1 }`), whose id specificity (1,1,0) beats any
+/// static `.erDiagram …` selector, and the id changes per render so it can't be
+/// matched. `!important` wins regardless.
+///
+/// The marker rules match the reference's `<use>` LineHead glyphs, which are
+/// stroked `#333333` at width 2 with round caps/joins (see
+/// `notes/big-er-rendered.svg`). mermaid's `<marker>` glyphs live inside
+/// `svg.erDiagram > defs`, so the `.erDiagram` scope reaches them; stroke-width
+/// and caps inherit from the `.marker` element down to its inner path.
 export const ER_CSS = `
 .erDiagram .row-rect-odd,
 .erDiagram .row-rect-even { display: none; }
+.erDiagram .relationshipLine { stroke-width: 2px !important; }
+.erDiagram .marker { stroke-width: 2 !important; }
+.erDiagram .marker path { stroke-linecap: round; stroke-linejoin: round; }
 `;

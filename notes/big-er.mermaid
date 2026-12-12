@@ -1,0 +1,250 @@
+erDiagram
+    %% project, campaign and flight are plain text columns, not tables; denormalized filter columns copied at insert, never updated.
+
+    flight_chunk {
+        text chunk_id PK "line#chunk"
+        text line_id FK
+        text chunk
+        smallint chunk_type
+        bool is_glint
+        text chunk_path
+        geography_polygon footprint
+        geography_point centroid
+        timestamptz observed_on "observation.START_TIME, stored as UTC"
+        jsonb observation "original observation.json, kept as is"
+        int altitude "observation.ALTITUDE x 1000"
+        int elevation "observation.ELEVATION x 1000"
+        text ch4_tif_path
+        text aux_mosaic_tif_path
+        text aux_tif_path
+        text albedo_tif_path
+        text flags_tif_path
+        text vis_cam_tif_path
+        text ch4_error_tif_path "retrieval_geotifs[ch4-error], read by the deliverable job"
+        bool discarded
+        text discard_justification
+        timestamptz created_at
+        timestamptz last_modified
+    }
+
+    flight_line {
+        text line_id PK
+        text project
+        text campaign
+        text flight "flight_disk e.g. Flight_20260404_AV3_Disk1"
+        text block
+        text instrument
+        text sensor
+        text tc_version
+        text airpro_version
+        bool is_glint
+        text s3_bucket
+        text s3_path
+        timestamptz s3_last_modified
+        timestamptz t_touchdown_utc
+        timestamptz t_expected_delivery_utc
+        timestamptz created_at
+        timestamptz last_modified
+    }
+
+    plume {
+        text plume_pk PK "line_id#plume_id"
+        text plume_id UK "unique with line_id"
+        text chunk_id FK
+        text plume_assessment "raw CSV value, kept as detector output"
+        smallint assessment "1 yes, 2 maybe, other no; seeded from plume_assessment on load (YES=1, MAYBE=2), updated by EE"
+        text plume_type
+        double plume_lat
+        double plume_lon
+        geography_point location
+        double wind_speed
+        double wind_speed_error
+        double wind_dir
+        text wind_source
+        double source_rate
+        double source_rate_error
+        text source_rate_version
+        text source_rate_method
+        text source_rate_json_uri
+        text plume_mask_method
+        text plume_mask_path
+        text plume_raster_uri
+        text plume_raster_epsg3857_uri
+        double_array plume_origin_utm
+        int plume_mask_epsg
+        text source_rate_csv_uri
+        int product_order_id "nullable"
+        bool is_revenue "generated: product_order_id IS NOT NULL"
+        timestamptz deleted_on "live = deleted_on IS NULL"
+        timestamptz created_at
+        timestamptz last_modified
+    }
+
+    observable_site {
+        text site_id PK
+        int product_order_id "nullable"
+        text org_id
+        text org_name
+        text name
+        text site_title
+        text site_type
+        int site_type_id
+        text country
+        text province
+        bool holdback
+        int holdback_duration
+        bool customer_owned
+        bool area_site
+        bool is_fov
+        text origin
+        geography_point location
+        geography area
+        timestamptz synced_at
+    }
+
+    chunk_site {
+        text site_id PK
+        text chunk_id PK
+        float distance
+        timestamptz last_modified
+    }
+
+    pp_line_view {
+        text line_id PK, FK
+        text project "denormalized filter column, copied at insert"
+        text campaign "denormalized filter column, copied at insert"
+        text flight "denormalized filter column, copied at insert"
+        text block "denormalized filter column, copied at insert"
+        text line_no "denormalized filter column, copied at insert"
+        text sensor
+        text tc_version
+        smallint status "3/4/5"
+        smallint data_type "0 other, 1 revenue, 2 marketing"
+        int chunk_count
+        int line_no
+        int re_run_tc_count
+        text owner
+        bool ready_mark
+        int altitude
+        int elevation
+        int yes_plume_count
+        int maybe_plume_count
+        int_array product_order_ids "union of point and area-target product orders"
+        text_array site_ids "union of site ids and area-target site ids"
+        text last_modified_by "EE edits; never written by this repo"
+        timestamptz observed_on "obs_date in dashboard extracted from line_id"
+        timestamptz last_modified_on
+        timestamptz t_expected_delivery_utc
+        timestamptz t_touchdown_utc
+        bool deleted
+    }
+
+    pp_chunk_view {
+        text chunk_id PK, FK
+        text line_id FK
+        smallint status "4"
+        int re_run_tc_count
+        bool deleted "tombstone for chunks obsolete after re-run; flight_chunk rows are never hard-deleted"
+        text owner
+        text last_modified_by
+        timestamptz last_modified
+        int yes_plume_count
+        int maybe_plume_count
+        jsonb wind_data "aggregated 7-entry array rebuilt from chunk_wind in the same transaction (or trigger)"
+    }
+
+    %% chunk_wind: 7 rows per chunk (hour_offset -3..+3); all measurement columns nullable
+    chunk_wind {
+        text chunk_id PK, FK
+        smallint hour_offset PK "-3..+3"
+        bool is_trigger_time "generated: hour_offset = 0"
+        timestamptz queried_time
+        timestamptz measured_at "null if query failed"
+        timestamptz queried_at "timestamp_of_query"
+        real speed
+        real speed_corrected
+        real speed_error
+        smallint degree_direction
+        text cardinal_direction
+    }
+
+    plume_site {
+        text plume_pk PK, FK
+        text site_id PK, FK "may be UUID"
+    }
+
+    deliverable {
+        text deliverable_id PK
+        text line_id FK
+        text site_id FK "nullable"
+        text file_uri "uri to zip file"
+        timestamptz created_at
+        timestamptz last_modified
+        timestamptz deleted_on
+    }
+
+    deliverable_chunk {
+        text deliverable_id PK, FK
+        text chunk_id PK, FK
+        text concentration_map_url
+        bool deleted
+    }
+
+    deliverable_plume {
+        text deliverable_id PK, FK
+        text plume_pk PK, FK
+        text plume_raster_uri
+        text concentration_map_url
+        bool deleted
+    }
+
+    deliverable_view {
+        text deliverable_id PK
+        text line_id FK
+        text site_id FK
+        int product_order_id
+        text org_id
+        text project
+        text campaign
+        text flight
+        text block
+        text instrument
+        text file_uri "uri to zip file"
+        text_array associated_chunks
+        jsonb site_concentration_map
+        jsonb plume_concentration_map
+        jsonb plume_chunk
+        jsonb wind_data
+        jsonb plume_raster
+        text_array plume_id
+        bool area_site
+        timestamptz created_at
+        timestamptz last_modified
+        timestamptz deleted_on
+    }
+
+    flight_line ||--o{ flight_chunk : "has"
+    flight_chunk ||--o{ plume : "has"
+    flight_line ||--o{ plume : "has"
+    flight_chunk ||--o{ chunk_wind : "7 rows per chunk"
+    flight_line ||--o| pp_line_view : "0..1"
+    flight_chunk ||--o| pp_chunk_view : "0..1"
+    pp_line_view ||--o{ pp_chunk_view : "has"
+    flight_chunk ||--o{ chunk_site : "0..1"
+    observable_site ||--o| chunk_site: "0..1"
+    plume ||--o{ plume_site : "linked to"
+    observable_site |o--o{ plume_site : "optional"
+    flight_line ||--o{ deliverable : "has"
+    flight_chunk |o--o{ deliverable : "optional"
+    observable_site |o--o{ deliverable : "optional"
+    deliverable ||--o{ deliverable_chunk : "via"
+    flight_chunk ||--o{ deliverable_chunk : "via"
+    deliverable ||--o{ deliverable_plume : "via"
+    deliverable ||--o{ deliverable_view : "0..1"
+    plume ||--o{ deliverable_plume : "via"
+
+    %% ---- Border colors: green = dataair core, orange = view tables ----
+    classDef core stroke:#2e7d32,stroke-width:3px
+    classDef view stroke:#ef6c00,stroke-width:3px
+    class flight_chunk,flight_line,plume,observable_site,chunk_site,chunk_wind,plume_site,deliverable,deliverable_chunk,deliverable_plume core
+    class pp_line_view,pp_chunk_view,deliverable_view view
