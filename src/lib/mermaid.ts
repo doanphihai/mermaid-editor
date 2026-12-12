@@ -1,7 +1,7 @@
 /// Mermaid rendering helpers.
 import mermaid from "mermaid";
 import { ER_THEME_VARIABLES, ER_CSS } from "./er-theme";
-import { applyErShapeFixes } from "./er-shapes";
+import { applyErShapeFixes, stripErNotes } from "./er-shapes";
 import { log, describeSource } from "./logger";
 
 let initialized = false;
@@ -54,8 +54,10 @@ export async function renderMermaid(
   log("render: start " + describeSource(source));
   // Declared outside the try so the catch branch can name the same render id.
   const id = `mmd-${++counter}`;
+  // ER-only source pre-pass: drop per-attribute notes so boxes render tight.
+  const renderSource = /\berDiagram\b/.test(source) ? stripErNotes(source) : source;
   try {
-    const { svg } = await mermaid.render(id, source);
+    const { svg } = await mermaid.render(id, renderSource);
     if (isCurrent && !isCurrent()) {
       log(`render: superseded id=${id}, DOM write skipped`);
       return null;

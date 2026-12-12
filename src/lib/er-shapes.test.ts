@@ -20,7 +20,7 @@
 ///  8. re-centre edge labels on the final path's midpoint,
 ///  9. move the nodes group in front of edgePaths so boxes paint below lines.
 import { describe, it, expect } from "vitest";
-import { applyErShapeFixes } from "./er-shapes";
+import { applyErShapeFixes, stripErNotes } from "./er-shapes";
 
 /// A sharp rect used for both the fill and border path of a small entity box
 /// (150 x 56.25 local units) — smaller than the 207x92 minimum, so it must grow.
@@ -116,10 +116,12 @@ describe("applyErShapeFixes", () => {
       `</svg>`;
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-D-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // Different ranks -> vertical attachment -> vertical-first elbow at the
-    // mid-rank y (167.875), both corners rounded with radius 8.
+    // Different ranks -> vertical attachment. The obstacle-aware router (plans/007)
+    // leaves A along a 16px perpendicular stub, runs horizontally at the stub-tip
+    // y (129.875, clear of A's inflated box), then drops onto D's top edge. Both
+    // corners rounded with radius 8; the line never crosses either box.
     expect(d).toBe(
-      "M100 113.875 L100 159.875 Q100 167.875 108 167.875 L242 167.875 Q250 167.875 250 175.875 L250 221.875"
+      "M100 113.875 L100 121.875 Q100 129.875 108 129.875 L242 129.875 Q250 129.875 250 137.875 L250 221.875"
     );
   });
 
@@ -137,11 +139,12 @@ describe("applyErShapeFixes", () => {
       `</svg>`;
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // A bottom-centre (100, 113.875) -> B top-centre (220, 121.875); elbow at
-    // mid-y 117.875 with radius clamped to 2 (the vertical stub is only 4px
-    // long), so each corner keeps a short straight tail into the endpoint.
+    // The two boxes start 8px apart vertically; the separation pass first opens
+    // that to BOX_GAP (24), then the router leaves A's bottom-centre vertically,
+    // runs horizontally at the stub-tip y, and drops onto B's top edge. Both
+    // corners rounded; the line never crosses either box.
     expect(d).toBe(
-      "M100 113.875 L100 115.875 Q100 117.875 102 117.875 L218 117.875 Q220 117.875 220 119.875 L220 121.875"
+      "M100 105.875 L100 110.675 Q100 115.475 104.8 115.475 L212.8 115.475 Q220 115.475 220 122.675 L220 129.875"
     );
   });
 
@@ -301,5 +304,48 @@ describe("marker size, label placement, paint order", () => {
     const out = applyErShapeFixes(svg);
     // liftEdgesAboveNodes must not move anything: nodes stay before edgePaths.
     expect(out.indexOf('<g class="node"')).toBeLessThan(out.indexOf('<g class="edgePaths"'));
+  });
+});
+
+/// stripErNotes removes per-attribute notes from the SOURCE so mermaid never
+/// renders them and boxes stay tight. Only attribute lines inside entity
+/// blocks are touched.
+describe("stripErNotes", () => {
+  it("strips trailing notes from attribute lines inside entity blocks", () => {
+    const src = [
+      "erDiagram",
+      "  flight_chunk {",
+      '    text chunk_id PK "line#chunk"',
+      "    text line_id FK",
+      '    timestamptz observed_on "observation.START_TIME, stored as UTC"',
+      "  }",
+    ].join("\n");
+    const out = stripErNotes(src);
+    expect(out).not.toContain("line#chunk");
+    expect(out).not.toContain("observation.START_TIME");
+    // Keys and names survive.
+    expect(out).toContain("text chunk_id PK");
+    expect(out).toContain("text line_id FK");
+  });
+
+  it("leaves relationship labels and comments untouched", () => {
+    const src = [
+      "erDiagram",
+      '  A ||--o{ B : "has"',
+      "  %% a %% comment",
+      "  A {",
+      "    int id",
+      "  }",
+    ].join("\n");
+    const out = stripErNotes(src);
+    expect(out).toContain(': "has"');
+    expect(out).toContain("%% a %% comment");
+    expect(out).toContain("int id");
+  });
+
+  it("does not strip a fully-quoted attribute name (no note present)", () => {
+    const src = ['erDiagram', "  A {", '    text "my name"', "  }"].join("\n");
+    const out = stripErNotes(src);
+    expect(out).toContain('"my name"');
   });
 });

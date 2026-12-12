@@ -72,6 +72,48 @@ const MIN_ENTITY_HEIGHT = 92;
 /// mermaid's own `setupViewPortForSVG` uses padding = 8.
 const VIEWBOX_PADDING = 8;
 
+/// Standoff margin (plans/007): a connector's corridor stays at least this far
+/// from every entity box it does NOT attach to, so lines never skim or cross a
+/// box. The two boxes a connector DOES attach to are expanded by only
+/// `ENDPOINT_CLEAR`, because the line must land on their border.
+const STANDOFF = 16;
+
+/// Clearance kept from the two boxes a connector attaches to. The attachment
+/// point (and its crow's-foot marker) touches the border; the rest of the line
+/// stays just clear of the box.
+const ENDPOINT_CLEAR = 2;
+
+/// Cost added per direction change in the router, so routes prefer few elbows.
+const TURN_PENALTY = 8;
+
+/// Grid collision epsilon: a point/segment is "inside" an obstacle only when it
+/// is strictly past the obstacle edge by more than this, so a line running
+/// exactly along an obstacle edge (or touching a stub endpoint on the edge) is
+/// not treated as a collision.
+const GRID_EPS = 0.01;
+
+/// Minimum gap (plans/007) left between two entity boxes after the post-layout
+/// separation pass. dagre places boxes from *estimated* sizes and `fixEntityBoxes`
+/// can grow them, so two boxes can end up overlapping on the real rendered
+/// geometry; this pass nudges them apart along the axis of least penetration so
+/// entities never render on top of one another.
+const BOX_GAP = 24;
+
+/// Upper bound on separation iterations. Each pass resolves at least one pair,
+/// so this only caps pathological chains; convergence is detected early.
+const SEPARATE_PASSES = 60;
+
+/// Maximum total displacement (per axis) `clearCorridors` may give a single
+/// entity box while opening a connector corridor. This is the "do not overuse
+/// it" guard from plans/007: entities nudge, they never migrate. A box that
+/// hits its cap is left alone and its residual violation is left to the router.
+const MAX_NUDGE = 160;
+
+/// Number of `clearCorridors` → `separateBoxes` sweeps. A nudge can create a
+/// box-box overlap, so we re-settle between sweeps; stops early once a sweep
+/// moves nothing.
+const CORRIDOR_PASSES = 4;
+
 /// One [x, y] coordinate pair.
 type Pt = [number, number];
 
@@ -260,6 +302,170 @@ function routeEdges(s: Pt, e: Pt, vertical: boolean): Pt[] {
   return [s, [xm, s[1]], [xm, e[1]], e];
 }
 
+/// An axis-aligned rectangle used as a routing obstacle.
+type Rect = { x0: number; y0: number; x1: number; y1: number };
+
+/// A box grown by `m` on every side.
+function inflate(b: GBox, m: number): Rect {
+  return { x0: b.x0 - m, y0: b.y0 - m, x1: b.x1 + m, y1: b.y1 + m };
+}
+
+/// True when `p` lies strictly inside `r` (past every edge by more than eps).
+function pointInRect(p: Pt, r: Rect, eps: number): boolean {
+  return p[0] > r.x0 + eps && p[0] < r.x1 - eps && p[1] > r.y0 + eps && p[1] < r.y1 - eps;
+}
+
+/// True when the axis-aligned segment p→q passes strictly through any rect.
+/// Because obstacle edges are grid lines, checking the segment against each
+/// rect's interior is enough (no partial-edge cases can arise on the grid).
+function segBlocked(p: Pt, q: Pt, rects: Rect[], eps: number): boolean {
+  const [ax, ay] = p, [bx, by] = q;
+  const lox = Math.min(ax, bx), hix = Math.max(ax, bx);
+  const loy = Math.min(ay, by), hiy = Math.max(ay, by);
+  for (const r of rects) {
+    if (ay === by) {
+      // horizontal run: blocked if the rect spans this y and overlaps the x range
+      if (r.y0 + eps < ay && ay < r.y1 - eps && hix > r.x0 + eps && lox < r.x1 - eps) return true;
+    } else if (ax === bx) {
+      // vertical run
+      if (r.x0 + eps < ax && ax < r.x1 - eps && hiy > r.y0 + eps && loy < r.y1 - eps) return true;
+    }
+  }
+  return false;
+}
+
+/// Orthogonal A* route from `s` to `e` around the obstacle rects, on a grid
+/// built from the obstacle edges plus midpoints between them. Returns the
+/// polyline (inclusive of s and e) or null when no path exists.
+///
+/// Cost = length + TURN_PENALTY per direction change (few elbows) + a small
+/// pull toward the straight s→e line (elbows land near the gap middle). The
+/// heuristic is Manhattan distance; ties break on f, then h, then index, so the
+/// result is deterministic.
+function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
+  const xs = new Set<number>([s[0], e[0]]);
+  const ys = new Set<number>([s[1], e[1]]);
+  for (const r of rects) { xs.add(r.x0); xs.add(r.x1); ys.add(r.y0); ys.add(r.y1); }
+  const addMids = (set: Set<number>) => {
+    const a = [...set].sort((p, q) => p - q);
+    for (let i = 0; i < a.length - 1; i++) set.add((a[i] + a[i + 1]) / 2);
+  };
+  addMids(xs); addMids(ys);
+  const X = [...xs].sort((p, q) => p - q);
+  const Y = [...ys].sort((p, q) => p - q);
+  const nx = X.length, ny = Y.length;
+  if (!nx || !ny) return null;
+  const idx = (ix: number, iy: number) => iy * nx + ix;
+
+  // Free cells: not strictly inside any obstacle. Stub endpoints are forced free
+  // (they sit on their own endpoint box's inflated edge).
+  const free = new Uint8Array(nx * ny);
+  for (let ix = 0; ix < nx; ix++)
+    for (let iy = 0; iy < ny; iy++)
+      free[idx(ix, iy)] = rects.some((r) => pointInRect([X[ix], Y[iy]], r, GRID_EPS)) ? 0 : 1;
+  const si = idx(X.indexOf(s[0]), Y.indexOf(s[1]));
+  const ei = idx(X.indexOf(e[0]), Y.indexOf(e[1]));
+  free[si] = 1; free[ei] = 1;
+
+  // Direction codes: 0 right, 1 down, 2 left, 3 up; 4 = none (start).
+  const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
+  const N = nx * ny * 5;
+  const g = new Float64Array(N).fill(Infinity);
+  const from = new Int32Array(N).fill(-1);
+  const dirFrom = new Int8Array(N).fill(-1);
+  const closed = new Uint8Array(N);
+  // State index for cell (ix,iy) arriving with direction d.
+  const st = (ix: number, iy: number, d: number) => idx(ix, iy) * 5 + d;
+
+  const h = (ix: number, iy: number) =>
+    Math.abs(X[ix] - e[0]) + Math.abs(Y[iy] - e[1]);
+
+  // Straight s→e line, for the corridor-centring bias.
+  const ldx = e[0] - s[0], ldy = e[1] - s[1];
+  const ll = Math.hypot(ldx, ldy) || 1;
+  const bias = (mx: number, my: number) =>
+    Math.abs((mx - s[0]) * ldy - (my - s[1]) * ldx) / ll;
+
+  const open: number[] = [st(X.indexOf(s[0]), Y.indexOf(s[1]), 4)];
+  g[open[0]] = 0;
+
+  while (open.length) {
+    // Pick the lowest-f open state (tie: lower h, then smaller index).
+    let bi = 0, bf = Infinity, bh = Infinity;
+    for (let k = 0; k < open.length; k++) {
+      const u = open[k];
+      const cell = Math.floor(u / 5);
+      const ix = cell % nx, iy = Math.floor(cell / nx);
+      const fh = g[u] + h(ix, iy);
+      if (fh < bf || (fh === bf && h(ix, iy) < bh) || (fh === bf && h(ix, iy) === bh && u < open[bi])) {
+        bf = fh; bh = h(ix, iy); bi = k;
+      }
+    }
+    const u = open.splice(bi, 1)[0];
+    const cell = Math.floor(u / 5), d = u % 5;
+    const ix = cell % nx, iy = Math.floor(cell / nx);
+    if (ix === X.indexOf(e[0]) && iy === Y.indexOf(e[1])) {
+      // Reconstruct.
+      const pts: Pt[] = [];
+      let cur = u;
+      while (cur !== -1) {
+        const c = Math.floor(cur / 5);
+        pts.push([X[c % nx], Y[Math.floor(c / nx)]]);
+        cur = from[cur];
+      }
+      pts.reverse();
+      return pts;
+    }
+    if (closed[u]) continue;
+    closed[u] = 1;
+    for (let nd = 0; nd < 4; nd++) {
+      const jx = ix + DX[nd], jy = iy + DY[nd];
+      if (jx < 0 || jx >= nx || jy < 0 || jy >= ny) continue;
+      const jc = idx(jx, jy);
+      if (!free[jc]) continue;
+      const p: Pt = [X[ix], Y[iy]], q: Pt = [X[jx], Y[jy]];
+      if (segBlocked(p, q, rects, GRID_EPS)) continue;
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const turn = d !== 4 && d !== nd ? TURN_PENALTY : 0;
+      const cost = g[u] + len + turn + 0.02 * bias((p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+      const v = st(jx, jy, nd);
+      if (cost < g[v]) {
+        g[v] = cost; from[v] = u; dirFrom[v] = nd;
+        open.push(v);
+      }
+    }
+  }
+  return null;
+}
+
+/// Drop consecutive duplicates and collinear middle points from a polyline.
+function simplifyPoly(pts: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  for (const p of pts) {
+    const n = out.length;
+    if (n && Math.abs(out[n - 1][0] - p[0]) < 1e-6 && Math.abs(out[n - 1][1] - p[1]) < 1e-6) continue;
+    out.push(p);
+  }
+  for (let i = 1; i + 1 < out.length; ) {
+    const a = out[i - 1], b = out[i], c = out[i + 1];
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (Math.abs(cross) < 1e-6) out.splice(i, 1);
+    else i++;
+  }
+  return out;
+}
+
+/// Outward unit normal for a box edge `side` (the direction a stub leaves the
+/// box along).
+function sideNormal(side: Side): Pt {
+  switch (side) {
+    case "bottom": return [0, 1];
+    case "top": return [0, -1];
+    case "right": return [1, 0];
+    case "left": return [-1, 0];
+  }
+}
+
 /// A semicircular "hop" (line jump) on polyline segment `seg`, centred at `p`.
 type Hop = { seg: number; p: Pt };
 
@@ -396,6 +602,276 @@ function fixEntityBoxes(svg: string): string {
   return applyEdits(svg, edits);
 }
 
+/// Post-layout entity de-overlap (plans/007).
+///
+/// dagre positions boxes from estimated sizes and `fixEntityBoxes` can grow a
+/// box downward, so on the *real* rendered geometry two boxes can still overlap
+/// (seen live on `big`: plume over deliverable_plume). This pass reads each
+/// node group's actual translate + local box, and while any pair overlaps by
+/// less than `BOX_GAP` apart, pushes the pair apart along the axis of least
+/// penetration (half the shift to each box, so neither runs away). Moving the
+/// group translate moves the whole entity (rect, dividers, labels) together;
+/// relationship lines and their labels are re-routed/re-positioned afterwards
+/// from these final boxes, so they stay attached.
+function separateBoxes(svg: string): string {
+  type Item = { start: number; end: number; tr: Pt; lb: [number, number, number, number] };
+  const items: Item[] = [];
+  for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
+    const tr = translateOf(node.attrs);
+    const lb = outerPathLocalBBox(svg.slice(node.start, node.end));
+    if (!tr || !lb) continue;
+    items.push({ start: node.start, end: node.end, tr, lb });
+  }
+  if (items.length < 2) return svg;
+
+  // Global boxes, kept in sync with `tr` as we move them.
+  const gb: [number, number, number, number][] = items.map((it) => [
+    it.tr[0] + it.lb[0], it.tr[1] + it.lb[1], it.tr[0] + it.lb[2], it.tr[1] + it.lb[3],
+  ]);
+
+  for (let pass = 0; pass < SEPARATE_PASSES; pass++) {
+    let moved = false;
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = gb[i], b = gb[j];
+        // Horizontal / vertical penetration (positive = overlapping).
+        const px = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
+        const py = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
+        // Decide an axis + total shift that leaves >= BOX_GAP on that axis.
+        // Overlapping pairs push along the least-penetrated axis; pairs that are
+        // merely touching / too close on one axis (while overlapping the other)
+        // are opened on the tight axis so a connector always has a corridor.
+        let axis: "x" | "y" | null = null;
+        let shift = 0;
+        if (px > 0 && py > 0) {
+          if (px <= py) { axis = "x"; shift = px + BOX_GAP; }
+          else { axis = "y"; shift = py + BOX_GAP; }
+        } else if (px > 0 && -py < BOX_GAP) {
+          axis = "y"; shift = BOX_GAP + py;
+        } else if (py > 0 && -px < BOX_GAP) {
+          axis = "x"; shift = BOX_GAP + px;
+        }
+        if (!axis) continue;
+        const ca: Pt = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2];
+        const cb: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+        let dx = 0, dy = 0;
+        if (axis === "x") {
+          const s = ca[0] <= cb[0] ? -1 : 1;
+          dx = (s * shift) / 2;
+        } else {
+          const s = ca[1] <= cb[1] ? -1 : 1;
+          dy = (s * shift) / 2;
+        }
+        items[i].tr = [items[i].tr[0] + dx, items[i].tr[1] + dy];
+        items[j].tr = [items[j].tr[0] - dx, items[j].tr[1] - dy];
+        gb[i] = [gb[i][0] + dx, gb[i][1] + dy, gb[i][2] + dx, gb[i][3] + dy];
+        gb[j] = [gb[j][0] - dx, gb[j][1] - dy, gb[j][2] - dx, gb[j][3] - dy];
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const it of items) {
+    const orig = svg.slice(it.start, it.end);
+    const next = orig.replace(
+      /transform="translate\(([-\d.]+)[,\s]+([-\d.]+)\)"/,
+      `transform="translate(${f(it.tr[0])}, ${f(it.tr[1])})"`
+    );
+    if (next !== orig) edits.push({ start: it.start, end: it.end, text: next });
+  }
+  return applyEdits(svg, edits);
+}
+
+/// Penetration of an axis-aligned segment p→q into rect `r`, or null when the
+/// segment misses it. Both values are positive when the segment crosses the
+/// rect's interior (they are the x / y overlaps of the segment's span with the
+/// rect), which is exactly how far the rect must move on that axis for the
+/// segment to clear it.
+function segRectPen(p: Pt, q: Pt, r: Rect): { px: number; py: number } | null {
+  const [ax, ay] = p, [bx, by] = q;
+  const lox = Math.min(ax, bx), hix = Math.max(ax, bx);
+  const loy = Math.min(ay, by), hiy = Math.max(ay, by);
+  if (hix <= r.x0 || lox >= r.x1 || hiy <= r.y0 || loy >= r.y1) return null;
+  return {
+    px: Math.min(hix, r.x1) - Math.max(lox, r.x0),
+    py: Math.min(hiy, r.y1) - Math.max(loy, r.y0),
+  };
+}
+
+/// Move entities to open connector corridors (plans/007 revision).
+///
+/// The router can only draw around what it is given. When the corridor between
+/// two attached boxes is too narrow for a third box to stay clear of, no
+/// drawing trick fixes it — so move the third box instead. For every
+/// relationship we rebuild the *natural* polyline the connector wants to take
+/// (perpendicular stubs + the simple `routeEdges` elbow, using the same attach
+/// sides and fan offsets `routeRelationships` will compute), then for every
+/// non-endpoint box that polyline passes within `STANDOFF` of, apply the
+/// minimum axis-aligned shift that un-blocks it: least-penetrated axis, pushed
+/// away from the line.
+///
+/// Bounded: each box accumulates at most `MAX_NUDGE` px of displacement per
+/// axis; endpoint boxes never move. A box at its cap keeps its residual
+/// violation, which the A* router / blind-elbow fallback then absorbs.
+function clearCorridors(svg: string): string {
+  type Item = { key: string; start: number; end: number; tr: Pt; lb: [number, number, number, number] };
+  const items: Item[] = [];
+  const byKey = new Map<string, Item>();
+  for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
+    const idm = /id="([^"]*)"/.exec(node.attrs);
+    const tr = translateOf(node.attrs);
+    const lb = outerPathLocalBBox(svg.slice(node.start, node.end));
+    if (!idm || !tr || !lb) continue;
+    const key = entityKey(idm[1]);
+    if (!key) continue;
+    const it: Item = { key, start: node.start, end: node.end, tr, lb };
+    items.push(it);
+    byKey.set(key, it);
+  }
+  const relIds: [string, string][] = [];
+  const tagRe = /<path\b[^>]*>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(svg)) !== null) {
+    if (!/relationshipLine/.test(m[0])) continue;
+    const idm = /data-id="([^"]*)"/.exec(m[0]);
+    if (!idm) continue;
+    const ids = parseRelIds(idm[1]);
+    if (ids) relIds.push(ids);
+  }
+  if (!items.length || !relIds.length) return svg;
+
+  const globalBox = (it: Item): GBox => {
+    const x0 = it.tr[0] + it.lb[0], y0 = it.tr[1] + it.lb[1];
+    const x1 = it.tr[0] + it.lb[2], y1 = it.tr[1] + it.lb[3];
+    return { x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  };
+
+  // Attach sides + fan offsets, grouped exactly as routeRelationships does, so
+  // the corridor we clear is the corridor the connector will actually take.
+  type End = { rel: number; end: 0 | 1; cross: number };
+  const groups = new Map<string, End[]>();
+  const sides: ({ side: Side; cross: number } | null)[][] = [];
+  const push = (key: string, e: End) => {
+    const arr = groups.get(key) ?? [];
+    arr.push(e);
+    groups.set(key, arr);
+  };
+  for (let i = 0; i < relIds.length; i++) {
+    const ia = byKey.get(relIds[i][0]), ib = byKey.get(relIds[i][1]);
+    if (!ia || !ib) { sides.push([null, null]); continue; }
+    const ba = globalBox(ia), bb = globalBox(ib);
+    const sa = attachSide(ba, bb), sb = attachSide(bb, ba);
+    sides.push([sa, sb]);
+    push(`${relIds[i][0]}|${sa.side}`, { rel: i, end: 0, cross: sa.cross });
+    push(`${relIds[i][1]}|${sb.side}`, { rel: i, end: 1, cross: sb.cross });
+  }
+  const offs = new Map<string, number>();
+  for (const [key, ends] of groups) {
+    ends.sort((a, b) => a.cross - b.cross);
+    const bar = key.lastIndexOf("|");
+    const it = byKey.get(key.slice(0, bar));
+    if (!it) continue;
+    const box = globalBox(it);
+    const side = key.slice(bar + 1) as Side;
+    const sideLen = side === "left" || side === "right" ? box.y1 - box.y0 : box.x1 - box.x0;
+    const dist = distributeOffsets(ends.length, sideLen);
+    ends.forEach((e, i) => offs.set(`${e.rel}|${e.end}`, dist[i]));
+  }
+
+  // Accumulated displacement per box (the MAX_NUDGE budget).
+  const disp = new Map<string, Pt>();
+
+  // One sweep: walk every relationship, nudge each blocking box.
+  for (let i = 0; i < relIds.length; i++) {
+    const [sa, sb] = sides[i];
+    const ia = byKey.get(relIds[i][0]), ib = byKey.get(relIds[i][1]);
+    if (!sa || !sb || !ia || !ib) continue;
+    const ba = globalBox(ia), bb = globalBox(ib);
+    const s = sidePoint(ba, sa.side, offs.get(`${i}|0`)!);
+    const e = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
+    const vertical = !sameRank(ba, bb);
+    const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
+    const stub = Math.min(STANDOFF, Math.max(4, gap * 0.4));
+    const na = sideNormal(sa.side), nb = sideNormal(sb.side);
+    const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
+    const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
+    const poly: Pt[] = [s, s2, ...routeEdges(s2, e2, vertical).slice(1, -1), e2, e];
+
+    for (const it of items) {
+      if (it.key === relIds[i][0] || it.key === relIds[i][1]) continue;
+      const rect = inflate(globalBox(it), STANDOFF);
+      // Nudge until clear (or out of budget): each step takes the smallest
+      // shift over all blocking segments.
+      for (let step = 0; step < 8; step++) {
+        let best: { axis: "x" | "y"; amount: number; sign: number } | null = null;
+        for (let k = 0; k < poly.length - 1; k++) {
+          const pen = segRectPen(poly[k], poly[k + 1], rect);
+          if (!pen) continue;
+          const horiz = poly[k][1] === poly[k + 1][1];
+          // The box must exit on the axis the segment is NOT running along.
+          // Two candidate exits (past the segment on either side); take the
+          // cheaper one, with the sign matching the exit direction.
+          let axis: "x" | "y", amount: number, sign: number;
+          if (horiz) {
+            const ys = poly[k][1];
+            const down = ys - rect.y0 + 1; // move rect down: segment exits above
+            const up = rect.y1 - ys + 1;   // move rect up: segment exits below
+            axis = "y";
+            if (down <= up) { amount = down; sign = 1; }
+            else { amount = up; sign = -1; }
+          } else {
+            const xs = poly[k][0];
+            const right = xs - rect.x0 + 1; // move rect right: segment exits left
+            const left = rect.x1 - xs + 1;  // move rect left: segment exits right
+            axis = "x";
+            if (right <= left) { amount = right; sign = 1; }
+            else { amount = left; sign = -1; }
+          }
+          if (!best || amount < best.amount) best = { axis, amount, sign };
+        }
+        if (!best) break;
+        // Clamp to the remaining per-axis budget.
+        const d = disp.get(it.key) ?? [0, 0];
+        const used = best.axis === "x" ? Math.abs(d[0]) : Math.abs(d[1]);
+        const room = MAX_NUDGE - used;
+        if (room <= 0) break;
+        const amount = Math.min(best.amount, room);
+        const dx = best.axis === "x" ? best.sign * amount : 0;
+        const dy = best.axis === "y" ? best.sign * amount : 0;
+        it.tr = [it.tr[0] + dx, it.tr[1] + dy];
+        disp.set(it.key, [d[0] + dx, d[1] + dy]);
+        // Refresh the rect against the moved box for the next step.
+        rect.x0 += dx; rect.x1 += dx; rect.y0 += dy; rect.y1 += dy;
+      }
+    }
+  }
+
+  // Rewrite each moved group's transform in place (same pattern as
+  // separateBoxes: scan for the node groups, replace their translate).
+  const out: string[] = [];
+  let cur = 0;
+  const movedByKey = new Map(items.filter((it) => {
+    const d = disp.get(it.key);
+    return d && (d[0] !== 0 || d[1] !== 0);
+  }).map((it) => [it.start, it]));
+  for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
+    const it = movedByKey.get(node.start);
+    if (!it) continue;
+    out.push(svg.slice(cur, node.start));
+    const orig = svg.slice(node.start, node.end);
+    const next = orig.replace(
+      /transform="translate\(([-\d.]+)[,\s]+([-\d.]+)\)"/,
+      `transform="translate(${f(it.tr[0])}, ${f(it.tr[1])})"`
+    );
+    out.push(next);
+    cur = node.end;
+  }
+  out.push(svg.slice(cur));
+  return out.join("");
+}
+
 /// Snap every relationship line's endpoints onto entity edges and rebuild the
 /// line as straight/rounded-elbow segments, with two upgrades over the old
 /// midpoint snapping (see plans/006):
@@ -472,14 +948,39 @@ function routeRelationships(svg: string): string {
     ends.forEach((e, i) => offs.set(`${e.rel}|${e.end}`, dist[i]));
   }
 
-  // Route every relationship into a polyline.
+  // Route every relationship into a polyline: a perpendicular stub off each
+  // attached edge (guaranteed standoff), then an obstacle-aware A* corridor
+  // between the stub tips (plans/007). Falls back to the blind elbow when A*
+  // finds no path, so a degenerate layout still emits a line.
   const polys: Pt[][] = rels.map((rel, i) => {
     const [sa, sb] = sides[i];
     if (!sa || !sb) return [];
     const ba = boxes.get(rel.ids[0])!, bb = boxes.get(rel.ids[1])!;
     const s = sidePoint(ba, sa.side, offs.get(`${i}|0`)!);
     const e = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
-    return routeEdges(s, e, !sameRank(ba, bb));
+    const vertical = !sameRank(ba, bb);
+
+    // Obstacles: every box inflated by STANDOFF, except the two boxes this
+    // connector attaches to, inflated by only ENDPOINT_CLEAR (the line lands on
+    // their border, so it must be allowed to touch them).
+    const rects: Rect[] = [];
+    for (const [key, b] of boxes) {
+      rects.push(inflate(b, key === rel.ids[0] || key === rel.ids[1] ? ENDPOINT_CLEAR : STANDOFF));
+    }
+
+    // Perpendicular stubs: the line leaves each box perpendicular to its edge and
+    // stands off by `stub`. The gap*0.4 clamp keeps stubs from overshooting in a
+    // narrow rank gap (the wide-but-shallow ORDER->LINE_ITEM case, 8px gap).
+    const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
+    const stub = Math.min(STANDOFF, Math.max(4, gap * 0.4));
+    const na = sideNormal(sa.side), nb = sideNormal(sb.side);
+    const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
+    const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
+
+    const mid = astarRoute(s2, e2, rects);
+    return mid
+      ? simplifyPoly([s, s2, ...mid.slice(1, -1), e2, e])
+      : routeEdges(s, e, vertical);
   });
 
   // Crossings: for each pair, the higher-index line gets a hop at the crossing.
@@ -671,6 +1172,30 @@ function normalizeViewBox(svg: string): string {
   return out;
 }
 
+/// Strip per-attribute notes (the trailing `"..."` comment mermaid renders
+/// inside an entity box) from the SOURCE before it reaches mermaid.
+///
+/// Intent: notes are documentation, not part of the schema picture, and they
+/// widen every attribute row they attach to. Removing them up front keeps the
+/// rendered boxes tight and free of note text. Only lines inside an entity
+/// block that look like attributes (`type name ...`) are touched, so
+/// relationship labels (`: "has"`) and `%%` comments are left alone.
+export function stripErNotes(source: string): string {
+  const lines = source.split("\n");
+  let inBlock = false;
+  return lines
+    .map((line) => {
+      if (/^\s*[A-Za-z_][\w]*\s*\{\s*$/.test(line)) { inBlock = true; return line; }
+      if (/^\s*\}\s*$/.test(line)) { inBlock = false; return line; }
+      if (!inBlock) return line;
+      // Attribute line: `type name [keys] "note"`. Require a type+name prefix so
+      // a fully-quoted attribute name (no note) is never stripped.
+      if (!/^\s*[A-Za-z_]\w*(\([^)]*\))?\s+[A-Za-z_]\w*/.test(line)) return line;
+      return line.replace(/^(.*?\S)\s+"[^"]*"\s*$/, "$1");
+    })
+    .join("\n");
+}
+
 /// Apply all ER shape fixes to a rendered mermaid SVG string.
 ///
 /// No-op for non-ER diagrams (anything whose root lacks the `erDiagram` class),
@@ -678,6 +1203,16 @@ function normalizeViewBox(svg: string): string {
 export function applyErShapeFixes(svg: string): string {
   if (!/\berDiagram\b/.test(svg)) return svg;
   let out = fixEntityBoxes(svg);
+  out = separateBoxes(out);
+  // Move entities to open connector corridors (plans/007 revision), re-settling
+  // box-box overlaps between sweeps because a nudge can create one. Stops as
+  // soon as a sweep moves nothing.
+  for (let p = 0; p < CORRIDOR_PASSES; p++) {
+    const next = clearCorridors(out);
+    const settled = next === out;
+    out = separateBoxes(next);
+    if (settled) break;
+  }
   out = routeRelationships(out);
   out = repositionEdgeLabels(out);
   out = scaleMarkers(out);
