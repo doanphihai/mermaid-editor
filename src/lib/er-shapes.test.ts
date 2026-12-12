@@ -1,68 +1,126 @@
-/// Unit tests for ER shape post-processing (plans/003).
+/// Unit tests for ER shape post-processing (plans/003, plans/004).
 ///
-/// Fixtures mimic the exact markup mermaid 11.17 emits for ER diagrams:
-///  - entity boxes are `<g class="outer-path">` with a fill path (sharp rect)
-///    and a border path (collinear cubics),
-///  - relationship lines are `<path class="relationshipLine">` basis beziers.
+/// Fixtures mimic the markup mermaid 11.17 emits for ER diagrams:
+///  - each entity is a `<g class="node" id="…-entity-NAME-idx" transform="translate(x,y)">`
+///    containing a `<g class="outer-path">` (fill path + border path, both the
+///    same sharp rect) plus `<g class="divider">` groups (invisible fill path +
+///    visible rough.js stroke path),
+///  - relationship lines are `<path class="relationshipLine" data-id="id_entity-A-i_entity-B-j_n">`.
+///
+/// The post-processor (src/lib/er-shapes.ts) must:
+///  1. be a no-op for non-ER diagrams,
+///  2. grow small boxes to a 207x92 minimum, top edge fixed (growth downward),
+///  3. round every box corner (radius 6) on both outer-path paths,
+///  4. re-span dividers to the new extents (horizontals full width, vertical
+///     column separator down to the new bottom),
+///  5. snap relationship endpoints to edge midpoints (rank-based) and round elbows,
+///  6. recompute the viewBox and drop the clipping max-width.
 import { describe, it, expect } from "vitest";
 import { applyErShapeFixes } from "./er-shapes";
 
-const ER_SVG = `<svg class="erDiagram" viewBox="0 0 200 200">
-<g class="outer-path" transform="translate(100,50)">
-<path d="M-75 -37.5 L75 -37.5 L75 37.5 L-75 37.5" fill="#ffffff" stroke="none"/>
-<path d="M-75 -37.5 C-75 -37.5 -75 -37.5 -75 -12.5 C-75 12.5 -75 12.5 -75 37.5 C-75 37.5 0 37.5 0 37.5 C0 37.5 75 37.5 75 37.5 C75 37.5 75 12.5 75 12.5 C75 -12.5 75 -12.5 75 -37.5 C75 -37.5 0 -37.5 0 -37.5 C0 -37.5 -75 -37.5 -75 -37.5" stroke="#1a1a1a" fill="none" stroke-width="1.3"/>
-</g>
-<g class="divider"><path d="M-75 -12.5 L75 -12.5" stroke="#1a1a1a"/></g>
-<path class="relationshipLine" d="M58,28L58,34.667C58,41.333,58,48,58,54.667L58,108" stroke="#333333" fill="none"/>
-</svg>`;
+/// A sharp rect used for both the fill and border path of a small entity box
+/// (150 x 56.25 local units) — smaller than the 207x92 minimum, so it must grow.
+const SMALL_BOX = "M-75 -28.125 L75 -28.125 L75 28.125 L-75 28.125 Z";
+
+/// One entity node group. `dividers` adds the horizontal name divider and the
+/// vertical column separator so divider re-spanning can be asserted.
+function node(id: string, tx: number, ty: number, dividers = false): string {
+  const div = dividers
+    ? `<g class="divider"><path d="M-75 -9.375 L75 -9.375" stroke="none" fill="#ffffff"/><path d="M-75 -9.375 L75 -9.375" stroke="#1a1a1a"/></g>` +
+      `<g class="divider"><path d="M-50 -9.375 L-50 28.125" stroke="none" fill="#ffffff"/><path d="M-50 -9.375 L-50 28.125" stroke="#1a1a1a"/></g>`
+    : "";
+  return (
+    `<g class="node" id="${id}" transform="translate(${tx},${ty})">` +
+    `<g class="outer-path">` +
+    `<path d="${SMALL_BOX}" fill="#ffffff" stroke="none"/>` +
+    `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/>` +
+    `</g>${div}</g>`
+  );
+}
+
+/// Two entities on different ranks sharing a centre x (vertical attachment) plus
+/// one on the same rank to the right (horizontal attachment). The first node
+/// carries dividers.
+const ER_SVG =
+  `<svg class="erDiagram" viewBox="0 0 200 200" style="max-width:200px">` +
+  node("er-entity-CUSTOMER-0", 100, 50, true) +
+  node("er-entity-ORDER-1", 100, 250) +
+  node("er-entity-PRODUCT-2", 400, 50) +
+  `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0" d="M100,78 L100,222" stroke="#333" fill="none"/>` +
+  `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-PRODUCT-2_1" d="M175,50 L325,50" stroke="#333" fill="none"/>` +
+  `</svg>`;
 
 describe("applyErShapeFixes", () => {
   it("is a no-op for non-ER diagrams", () => {
-    const svg = `<svg class="flowchart"><g class="outer-path"><path d="M0 0 L10 0 L10 10 L0 10 Z"/></g></svg>`;
+    const svg = `<svg class="flowchart"><g class="node"><g class="outer-path"><path d="${SMALL_BOX}"/></g></g></svg>`;
     expect(applyErShapeFixes(svg)).toBe(svg);
   });
 
-  it("rounds entity box corners on both fill and border paths", () => {
-    const out = applyErShapeFixes(ER_SVG);
-    // Both paths in the outer-path group must become the same rounded rect.
-    const ds = [...out.matchAll(/<path[^>]*\bd="([^"]*)"/g)].map((m) => m[1]);
-    const outer = ds.filter((d) => d.includes("Q"));
-    expect(outer.length).toBe(2);
-    expect(outer[0]).toBe(outer[1]);
-    // Radius 6: corners inset by 6 from the -75/-37.5 box edges.
-    expect(outer[0]).toContain("M-69 -37.5");
-    expect(outer[0]).toContain("Q75 -37.5 75 -31.5");
-    expect(outer[0]).toContain("Q-75 37.5 -75 31.5");
-    expect(outer[0].endsWith("Z")).toBe(true);
-  });
-
-  it("preserves the entity box bounding box", () => {
+  it("grows a small box to the 207x92 minimum, top edge fixed", () => {
     const out = applyErShapeFixes(ER_SVG);
     const d = /<g class="outer-path"[\s\S]*?<path[^>]*\bd="([^"]*)"/.exec(out)![1];
-    const nums = d.match(/-?\d+(\.\d+)?/g)!.map(Number);
-    expect(Math.min(...nums)).toBe(-75);
-    expect(Math.max(...nums)).toBe(75);
+    // Top edge stays at the original y0 = -28.125 (top-anchored growth).
+    expect(d).toContain("M-97.5 -28.125");
+    // New half-width 103.5 (= 207/2) and new bottom 63.875 (= -28.125 + 92).
+    expect(d).toContain("Q103.5 -28.125 103.5 -22.125");
+    expect(d).toContain("L103.5 57.875");
+    expect(d).toContain("Q103.5 63.875 97.5 63.875");
+    expect(d.endsWith("Z")).toBe(true);
   });
 
-  it("straightens aligned relationship lines to a single segment", () => {
+  it("rounds both outer-path paths to the same rounded rect", () => {
     const out = applyErShapeFixes(ER_SVG);
-    const d = /class="relationshipLine"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    expect(d).toBe("M58 28 L58 108");
+    const body = /<g class="outer-path">([\s\S]*?)<\/g>/.exec(out)![1];
+    const ds = [...body.matchAll(/\bd="([^"]*)"/g)].map((m) => m[1]);
+    expect(ds.length).toBe(2);
+    expect(ds[0]).toBe(ds[1]); // fill and border collapse to one shape
+    expect(ds[0]).toContain("Q"); // rounded corners present
   });
 
-  it("routes offset relationship lines as a right-angle elbow", () => {
-    const svg = ER_SVG.replace(
-      'd="M58,28L58,34.667C58,41.333,58,48,58,54.667L58,108"',
-      'd="M10,10L10,20C10,30,50,30,50,40L50,50"'
-    );
+  it("re-spans dividers to the new box extents", () => {
+    const out = applyErShapeFixes(ER_SVG);
+    // Horizontal name divider spans the full new width (-103.5 .. 103.5).
+    expect(out).toContain('d="M-103.5 -9.375 L103.5 -9.375"');
+    // Vertical column separator runs down to the new bottom (63.875).
+    expect(out).toContain('d="M-50 -9.375 L-50 63.875"');
+    // The invisible fill paths (stroke="none") are left at their old extents.
+    expect(out).toContain('d="M-75 -9.375 L75 -9.375" stroke="none"');
+  });
+
+  it("snaps a different-rank relationship to a straight vertical midpoint line", () => {
+    const out = applyErShapeFixes(ER_SVG);
+    const d = /data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // CUSTOMER bottom-centre (100, 113.875) -> ORDER top-centre (100, 221.875).
+    expect(d).toBe("M100 113.875 L100 221.875");
+  });
+
+  it("snaps a same-rank relationship to a straight horizontal midpoint line", () => {
+    const out = applyErShapeFixes(ER_SVG);
+    const d = /data-id="id_entity-CUSTOMER-0_entity-PRODUCT-2_1"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // CUSTOMER right-centre (203.5, 67.875) -> PRODUCT left-centre (296.5, 67.875).
+    expect(d).toBe("M203.5 67.875 L296.5 67.875");
+  });
+
+  it("rounds the elbow of a diagonal (different rank, different x) relationship", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 200 200">` +
+      node("er-entity-A-0", 100, 50) +
+      node("er-entity-D-1", 250, 250) +
+      `<path class="relationshipLine" data-id="id_entity-A-0_entity-D-1_0" d="M100,78 L250,222" stroke="#333" fill="none"/>` +
+      `</svg>`;
     const out = applyErShapeFixes(svg);
-    const d = /class="relationshipLine"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // Vertical-first elbow at the midpoint y=30.
-    expect(d).toBe("M10 10 L10 30 L50 30 L50 50");
+    const d = /data-id="id_entity-A-0_entity-D-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // Vertical-first elbow at x=175, both corners rounded with radius 6.
+    expect(d).toBe(
+      "M100 113.875 L169 113.875 Q175 113.875 175 119.875 L175 215.875 Q175 221.875 181 221.875 L250 221.875"
+    );
   });
 
-  it("leaves dividers and other paths untouched", () => {
+  it("recomputes the viewBox from real content and drops max-width", () => {
     const out = applyErShapeFixes(ER_SVG);
-    expect(out).toContain('d="M-75 -12.5 L75 -12.5"');
+    // Content spans x -3.5..503.5, y 21.875..313.875; pad 8 -> -11.5 13.875 523 308.
+    expect(out).toContain('viewBox="-11.5 13.875 523 308"');
+    expect(out).toContain("max-width: none");
+    expect(out).not.toContain("max-width:200px");
   });
 });
