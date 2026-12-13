@@ -92,8 +92,10 @@ const STANDOFF = 16;
 const ENDPOINT_CLEAR = 2;
 
 /// Cost added per direction change in the router, so routes prefer few elbows.
-/// Raised to 40 (plans/010) so corner count is a strong minimisation target.
-const TURN_PENALTY = 40;
+/// Raised to 80 (plans/011) so corner count dominates the straight-line bias
+/// term: the plume↔flight_line staircase (6 corners hugging the diagonal) loses
+/// to the 2-corner elbow once corners cost more than the diagonal detour saves.
+const TURN_PENALTY = 80;
 
 /// Grid collision epsilon: a point/segment is "inside" an obstacle only when it
 /// is strictly past the obstacle edge by more than this, so a line running
@@ -111,6 +113,12 @@ const GRID_EPS = 0.01;
 /// current `flight_chunk`↔`observable_site` separation (216px).
 const GAP_X = 216;
 const GAP_Y = 121;
+
+/// Minimum separation (plans/011) between two connector runs that travel
+/// parallel to each other. Any pair of axis-aligned segments on the same axis
+/// whose projections overlap must sit at least this far apart, so short parallel
+/// runs never read as a single thick line. The user set this floor at 60px.
+const PARALLEL_MIN = 60;
 
 /// Upper bound on separation iterations. Each pass resolves at least one pair,
 /// so this only caps pathological chains; convergence is detected early.
@@ -167,6 +175,16 @@ const CROSS_PEN = 300;
 const END_ON_PEN = 150;
 const OVERLAP_PEN = 0.8;
 const NEAR_PEN = 0.15;
+
+/// Weight of the parallel-separation penalty (plans/011). Two connector runs on
+/// the same axis whose projections overlap pay `PAR_PEN` per px of overlap,
+/// scaled by how far inside the `PARALLEL_MIN` band they sit. Strong enough that
+/// rip-up & reroute pushes a too-close pair out to the floor instead of letting
+/// short parallel runs stack up (the old 1.5px plume/chunk_site pair). Weighted
+/// above TURN_PENALTY so separating a too-close pair always beats adding an
+/// elbow: a 48px-overlap pair sitting 18px inside the band pays ~32·PAR_PEN,
+/// which at 6.0 (~200) dwarfs the 80-cost of a bend and any plausible detour.
+const PAR_PEN = 6.0;
 
 /// Number of rip-up & reroute passes over the whole edge set. Each pass re-routes
 /// every edge against the others and keeps an improvement only when it lowers
@@ -640,6 +658,39 @@ function collinearOverlap(a: Pt, b: Pt, c: Pt, d: Pt): number {
   return hi - lo > 0 ? hi - lo : 0;
 }
 
+/// Separation penalty for two axis-aligned segments that run parallel inside the
+/// `PARALLEL_MIN` band (plans/011). Unlike `collinearOverlap` (which needs the
+/// same axis within 1px), this fires for any parallel pair whose projections
+/// overlap: it returns the shortfall from the floor scaled by a capped overlap
+/// bonus — full weight when they coincide, zero once they are `PARALLEL_MIN`
+/// apart. The distance term dominates so short dodge-stubs weigh above long runs
+/// that sit a hair inside the band. Non-parallel or non-overlapping pairs return 0.
+/// Used by both the A* step cost and `routeCost` so short parallel runs are pushed
+/// out to the floor instead of reading as one thick line.
+function parallelPen(a: Pt, b: Pt, c: Pt, d: Pt): number {
+  const aH = Math.abs(a[1] - b[1]) < 1, cH = Math.abs(c[1] - d[1]) < 1;
+  if (aH !== cH) return 0; // different axes -> not parallel
+  let dist: number, lo: number, hi: number;
+  if (aH) {
+    dist = Math.abs(a[1] - c[1]);
+    lo = Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0]));
+    hi = Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0]));
+  } else {
+    dist = Math.abs(a[0] - c[0]);
+    lo = Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1]));
+    hi = Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1]));
+  }
+  if (dist >= PARALLEL_MIN) return 0;
+  const ov = hi - lo;
+  if (ov <= 0) return 0;
+  // Distance-dominated: the shortfall from the floor drives the penalty, and the
+  // overlap only adds a capped bonus. This keeps short dodge-stubs (small overlap,
+  // big shortfall) weighted above long runs that merely sit a hair inside the band,
+  // so the worst-distance pair is the first thing rip-up pushes out.
+  const ovCap = Math.min(ov, 200);
+  return (PARALLEL_MIN - dist) * (1 + ovCap / PARALLEL_MIN);
+}
+
 /// Soft edge-aware penalty for routing the step `p`→`q` past `obstacles`
 /// (plans/009): CROSS_PEN per proper crossing, OVERLAP_PEN·len per collinear
 /// overlap, NEAR_PEN·len when the step midpoint sits inside EDGE_CLEAR of any
@@ -662,6 +713,7 @@ function obsStepPen(p: Pt, q: Pt, obstacles: Pt[][], obsBB: number[][]): number 
       if (segIntersect(p, q, a, b)) { pen += CROSS_PEN; continue; }
       const ov = collinearOverlap(p, q, a, b);
       if (ov > 2) pen += OVERLAP_PEN * ov;
+      pen += PAR_PEN * parallelPen(p, q, a, b);
       dmin = Math.min(dmin, distToSeg(mid, a, b));
     }
   }
@@ -1184,7 +1236,7 @@ function clearCorridors(svg: string): string {
 /// one of our segments) + OVERLAP_PEN per px of collinear overlap. Lower is
 /// better; used to accept or reject a rip-up & reroute candidate.
 function routeCost(P: Pt[], obs: Pt[][]): number {
-  let len = 0, bends = 0, cross = 0, endOn = 0, overlap = 0;
+  let len = 0, bends = 0, cross = 0, endOn = 0, overlap = 0, par = 0;
   for (let k = 0; k + 1 < P.length; k++) {
     const a = P[k], b = P[k + 1];
     len += Math.hypot(b[0] - a[0], b[1] - a[1]);
@@ -1201,6 +1253,7 @@ function routeCost(P: Pt[], obs: Pt[][]): number {
         const c = o[m], d = o[m + 1];
         if (segIntersect(a, b, c, d)) cross++;
         overlap += collinearOverlap(a, b, c, d);
+        par += parallelPen(a, b, c, d);
         // Piercing: an obstacle endpoint sitting on our segment.
         if (distToSeg(c, a, b) < 2) endOn++;
         if (distToSeg(d, a, b) < 2) endOn++;
@@ -1208,7 +1261,7 @@ function routeCost(P: Pt[], obs: Pt[][]): number {
     }
   }
   return len + TURN_PENALTY * bends + CROSS_PEN * cross +
-    END_ON_PEN * endOn + OVERLAP_PEN * overlap;
+    END_ON_PEN * endOn + OVERLAP_PEN * overlap + PAR_PEN * par;
 }
 
 /// Rip-up & reroute (plans/009): for up to REFINE_PASSES passes, re-route every
