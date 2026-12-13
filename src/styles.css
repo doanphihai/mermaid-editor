@@ -84,8 +84,24 @@ button:disabled { opacity: 0.5; }
 .split { display: flex; flex: 1; min-height: 0; }
 .pane { flex: 1; min-width: 0; display: flex; }
 .code-pane { background: #fff; }
-.divider { width: 1px; background: var(--line); }
 .preview-pane { background: var(--bg); }
+
+/* Draggable split handle: 6px hit area with a centred 1px visual line.
+   Renamed from .divider so it can never collide with mermaid's own
+   <g class="divider"> inside rendered SVGs. */
+.split-divider {
+  width: 6px; flex: none; cursor: col-resize; position: relative;
+}
+.split-divider::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 2.5px;
+  width: 1px; background: var(--line);
+}
+.split-divider:hover::after,
+.split.dragging .split-divider::after { background: var(--accent); }
+/* Freeze the panes while dragging so CodeMirror/preview cannot steal the
+   pointer or select text. */
+.split.dragging { cursor: col-resize; }
+.split.dragging .pane { pointer-events: none; user-select: none; }
 
 .code-editor { flex: 1; overflow: hidden; }
 .code-editor .cm-editor { height: 100%; }
@@ -102,6 +118,7 @@ button:disabled { opacity: 0.5; }
 }
 .zoom { min-width: 44px; text-align: center; color: var(--muted); }
 .preview-scroll { flex: 1; overflow: auto; padding: 16px; }
+.preview-scroll.panning { cursor: grabbing; }
 .preview-body svg { max-width: none; }
 
 .render-error {

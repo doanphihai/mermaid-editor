@@ -1,8 +1,9 @@
 /// Main editor screen: split pane (code left, preview right) per screenshots.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { readDiagram, saveDiagram } from "../lib/tauri";
 import { exportSvg } from "../lib/mermaid";
 import { log, describeSource } from "../lib/logger";
+import { clampSplitPct } from "../lib/viewport";
 import { CodeEditor } from "./CodeEditor";
 import { Preview } from "./Preview";
 
@@ -16,6 +17,36 @@ export function Editor({ path, name, onBack }: Props) {
   const [source, setSource] = useState("");
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Split-pane geometry: code pane width as a percentage of the split
+  // container. The divider is pointer-captured so the drag keeps tracking
+  // even when the pointer leaves the (thin) divider.
+  const [splitPct, setSplitPct] = useState(50);
+  const [dragging, setDragging] = useState(false);
+  const splitRef = useRef<HTMLDivElement>(null);
+
+  const onDividerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* jsdom / some webviews throw for unknown pointer ids */
+    }
+    setDragging(true);
+  };
+  const onDividerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragging || !splitRef.current) return;
+    const r = splitRef.current.getBoundingClientRect();
+    if (r.width <= 0) return;
+    setSplitPct(clampSplitPct(((e.clientX - r.left) / r.width) * 100));
+  };
+  const onDividerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
 
   useEffect(() => {
     log("editor: open path=" + path);
@@ -64,11 +95,21 @@ export function Editor({ path, name, onBack }: Props) {
         <button className="primary" onClick={save} disabled={!dirty}>Save</button>
       </header>
       {error && <div className="render-error">{error}</div>}
-      <div className="split">
-        <div className="pane code-pane">
+      <div className={"split" + (dragging ? " dragging" : "")} ref={splitRef}>
+        <div
+          className="pane code-pane"
+          style={{ flex: "none", width: splitPct + "%" }}
+        >
           <CodeEditor value={source} onChange={(v) => { setSource(v); setDirty(true); }} />
         </div>
-        <div className="divider" />
+        <div
+          className="split-divider"
+          title="Drag to resize"
+          onPointerDown={onDividerDown}
+          onPointerMove={onDividerMove}
+          onPointerUp={onDividerUp}
+          onPointerCancel={onDividerUp}
+        />
         <div className="pane preview-pane">
           <Preview source={source} />
         </div>
