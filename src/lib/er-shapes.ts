@@ -880,6 +880,72 @@ function respanRowRects(inner: string, x0: number, x1: number): string {
   );
 }
 
+/// Re-span every `<g class="divider">` group to the box's current geometry.
+///
+/// Each divider group holds TWO paths: the visible stroke and an invisible
+/// rough.js fill (`stroke="none"`). The fill must be rewritten too, not left at
+/// mermaid's native position — a `classDef` stroke override (e.g.
+/// `stroke:#2e7d32 !important` on `classDef core`) paints the fill path as well,
+/// so a fill left at the native x draws as a PHANTOM column divider inside the
+/// (often differently-sized) box, splitting a column and faking an extra one.
+/// The true position/orientation is taken from the visible stroke path; both
+/// paths are then rewritten to clean straight lines there. `shiftX` moves the
+/// verticals horizontally (keys-column trim); horizontals re-span to `[x0, x1]`
+/// and verticals from the TITLE divider down to `y1` — mermaid's native column
+/// separators start at the horizontal line under the entity name, not at the box
+/// top, so spanning them to `y0` would draw a vertical through the title.
+function respanDividers(
+  inner: string,
+  x0: number,
+  x1: number,
+  y0: number,
+  y1: number,
+  shiftX = 0
+): string {
+  // Topmost horizontal divider = the title separator; verticals run from it down.
+  let titleY = NaN;
+  for (const dm of inner.matchAll(/<g class="divider"[^>]*>([\s\S]*?)<\/g>/g)) {
+    for (const pm of dm[1].matchAll(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g)) {
+      if (/stroke="none"/.test(pm[0])) continue;
+      const pts = pathPoints(pm[1]);
+      if (pts.length < 2) continue;
+      const ys = pts.map((p) => p[1]);
+      if (Math.max(...ys) - Math.min(...ys) < 0.01) {
+        const y = ys[0];
+        if (isNaN(titleY) || y < titleY) titleY = y;
+      }
+    }
+  }
+  const vertTop = isNaN(titleY) ? y0 : titleY;
+  return inner.replace(
+    /(<g class="divider"[^>]*>)([\s\S]*?)(<\/g>)/g,
+    (_w, open: string, body: string, close: string) => {
+      let vx = NaN, vy = NaN, horiz = false, vert = false;
+      for (const pm of body.matchAll(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g)) {
+        if (/stroke="none"/.test(pm[0])) continue; // visible stroke only
+        const pts = pathPoints(pm[1]);
+        if (pts.length < 2) continue;
+        const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+        if (Math.max(...ys) - Math.min(...ys) < 0.01) { horiz = true; vy = ys[0]; }
+        if (Math.max(...xs) - Math.min(...xs) < 0.01) { vert = true; vx = xs[0]; }
+      }
+      return (
+        open +
+        body.replace(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g, (tag: string, d: string) => {
+          if (horiz && !isNaN(vy))
+            return tag.replace(`d="${d}"`, `d="M${f(x0)} ${f(vy)} L${f(x1)} ${f(vy)}"`);
+          if (vert && !isNaN(vx)) {
+            const x = vx + shiftX;
+            return tag.replace(`d="${d}"`, `d="M${f(x)} ${f(vertTop)} L${f(x)} ${f(y1)}"`);
+          }
+          return tag;
+        }) +
+        close
+      );
+    }
+  );
+}
+
 /// Enforce the minimum entity size and round every entity box.
 ///
 /// mermaid's erBox anchors content to the TOP of the box (name at the top, then
@@ -916,29 +982,10 @@ function fixEntityBoxes(svg: string): string {
       (_w, open: string, body: string, close: string) =>
         open + body.replace(/\bd="[^"]*"/g, `d="${rd}"`) + close
     );
-    // Re-span the dividers: mermaid draws them as rough.js cubics at the
-    // ORIGINAL content extents. Keep the invisible fill path (stroke="none")
-    // untouched and rewrite only the visible stroke to a clean straight line at
-    // the NEW box extents (full width for horizontals, down to the new bottom
-    // for the vertical column separator). The <g class="divider"> wrapper is
-    // preserved so the structure still matches mermaid's output.
-    inner = inner.replace(
-      /(<g class="divider"[^>]*>)([\s\S]*?)(<\/g>)/g,
-      (_w, open: string, body: string, close: string) =>
-        open +
-        body.replace(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g, (tag: string, d: string) => {
-          if (/stroke="none"/.test(tag)) return tag; // invisible fill path; leave it
-          const pts = pathPoints(d);
-          if (pts.length < 2) return tag;
-          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-          const horiz = Math.max(...ys) - Math.min(...ys) < 0.01;
-          const vert = Math.max(...xs) - Math.min(...xs) < 0.01;
-          if (horiz) return tag.replace(`d="${d}"`, `d="M${f(nx0)} ${f(ys[0])} L${f(nx1)} ${f(ys[0])}"`);
-          if (vert) return tag.replace(`d="${d}"`, `d="M${f(xs[0])} ${f(Math.min(...ys))} L${f(xs[0])} ${f(ny1)}"`);
-          return tag;
-        }) +
-        close
-    );
+    // Re-span the dividers (both the visible stroke AND the invisible rough.js
+    // fill — see `respanDividers`) to the NEW box extents: full width for
+    // horizontals, full height for the vertical column separator.
+    inner = respanDividers(inner, nx0, nx1, ny0, ny1);
     // Re-span the attribute-row stripes to the new box width (they natively span
     // the box, so a grown/shrunk box must carry them along).
     inner = respanRowRects(inner, nx0, nx1);
@@ -963,7 +1010,10 @@ function fixEntityBoxes(svg: string): string {
 ///   - the box's right edge moves left by `delta`, so the box narrows by exactly
 ///     the keys-column excess;
 ///   - the keys labels are re-anchored to `boxLeft + KEYS_MARGIN`, giving the
-///     text the same margin the name/type columns use.
+///     text the same margin the name/type columns use;
+///   - the entity title is re-centred on the shrunk box — mermaid centres it at
+///     the ORIGINAL box centre (local x=0), so after the right edge moves left it
+///     would sit right of the new centre.
 /// The left edge, the keys text's left margin, and the name/type column widths
 /// are all preserved; only wasted keys-column space is removed. `delta` is
 /// clamped so the box never shrinks below MIN_ENTITY_WIDTH. `alignEntities`
@@ -1018,29 +1068,9 @@ function optimizeKeysColumn(svg: string): string {
       (_w, open: string, body: string, close: string) =>
         open + body.replace(/\bd="[^"]*"/g, `d="${rd}"`) + close
     );
-    // 2. Dividers: verticals shift left by delta; horizontals re-span to the new
-    //    right edge (left edge fixed).
-    inner = inner.replace(
-      /(<g class="divider"[^>]*>)([\s\S]*?)(<\/g>)/g,
-      (_w, open: string, body: string, close: string) =>
-        open +
-        body.replace(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g, (tag: string, d: string) => {
-          if (/stroke="none"/.test(tag)) return tag; // invisible fill path; leave it
-          const pts = pathPoints(d);
-          if (pts.length < 2) return tag;
-          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-          const horiz = Math.max(...ys) - Math.min(...ys) < 0.01;
-          const vert = Math.max(...xs) - Math.min(...xs) < 0.01;
-          if (horiz) return tag.replace(`d="${d}"`, `d="M${f(x0)} ${f(ys[0])} L${f(newBoxR)} ${f(ys[0])}"`);
-          if (vert)
-            return tag.replace(
-              `d="${d}"`,
-              `d="M${f(xs[0] - delta)} ${f(Math.min(...ys))} L${f(xs[0] - delta)} ${f(Math.max(...ys))}"`
-            );
-          return tag;
-        }) +
-        close
-    );
+    // 2. Dividers (visible stroke AND rough.js fill): verticals shift left by
+    //    delta; horizontals re-span to the new right edge (left edge fixed).
+    inner = respanDividers(inner, x0, newBoxR, y0, y1, -delta);
     // 3. Name & type labels shift left by delta so their columns keep width+inset.
     inner = inner.replace(
       /(class="label attribute-(?:name|type)" transform="translate\()([-\d.]+)/g,
@@ -1056,6 +1086,16 @@ function optimizeKeysColumn(svg: string): string {
     //    them along or they bleed past it and leave the keys column uncovered
     //    (see `respanRowRects`).
     inner = respanRowRects(inner, x0, newBoxR);
+    // 6. Title: mermaid centres it at the ORIGINAL box centre (local x=0); the
+    //    right edge just moved left by delta, so re-centre it on the new box.
+    inner = inner.replace(
+      /(<g class="label name" transform="translate\()([-\d.]+)(,\s*[-\d.]+\)"[^>]*>[\s\S]*?<foreignObject[^>]*width="([\d.]+)")/,
+      (_m, pre: string, _x: string, mid: string, w: string) => {
+        const foW = parseFloat(w);
+        if (!isFinite(foW) || foW <= 0) return _m;
+        return pre + f((x0 + newBoxR) / 2 - foW / 2) + mid;
+      }
+    );
     if (inner !== orig) edits.push({ start: node.start, end: node.end, text: inner });
   }
   return applyEdits(svg, edits);

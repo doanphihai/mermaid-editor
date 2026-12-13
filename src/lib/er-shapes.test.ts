@@ -30,8 +30,11 @@ const SMALL_BOX = "M-75 -28.125 L75 -28.125 L75 28.125 L-75 28.125 Z";
 /// vertical column separator so divider re-spanning can be asserted.
 function node(id: string, tx: number, ty: number, dividers = false): string {
   const div = dividers
-    ? `<g class="divider"><path d="M-75 -9.375 L75 -9.375" stroke="none" fill="#ffffff"/><path d="M-75 -9.375 L75 -9.375" stroke="#1a1a1a"/></g>` +
-      `<g class="divider"><path d="M-50 -9.375 L-50 28.125" stroke="none" fill="#ffffff"/><path d="M-50 -9.375 L-50 28.125" stroke="#1a1a1a"/></g>`
+    ? // The invisible fill paths sit at mermaid's NATIVE extents (different from
+      // the visible strokes' native positions here, mirroring real mermaid where
+      // rough.js fills are laid out independently) — they must be re-spanned too.
+      `<g class="divider"><path d="M-30 -9.375 L30 -9.375" stroke="none" fill="#ffffff"/><path d="M-75 -9.375 L75 -9.375" stroke="#1a1a1a"/></g>` +
+      `<g class="divider"><path d="M-12 -9.375 L-12 28.125" stroke="none" fill="#ffffff"/><path d="M-50 -9.375 L-50 28.125" stroke="#1a1a1a"/></g>`
     : "";
   return (
     `<g class="node" id="${id}" transform="translate(${tx},${ty})">` +
@@ -91,10 +94,23 @@ describe("applyErShapeFixes", () => {
     const out = applyErShapeFixes(ER_SVG);
     // Horizontal name divider spans the full new width (-103.5 .. 103.5).
     expect(out).toContain('d="M-103.5 -9.375 L103.5 -9.375"');
-    // Vertical column separator runs down to the new bottom (63.875).
+    // Vertical column separator runs from the title divider (y=-9.375) down to
+    // the new box bottom (63.875) — not from the box top, which would cross the title.
     expect(out).toContain('d="M-50 -9.375 L-50 63.875"');
-    // The invisible fill paths (stroke="none") are left at their old extents.
-    expect(out).toContain('d="M-75 -9.375 L75 -9.375" stroke="none"');
+  });
+
+  it("re-spans the invisible divider fill paths too (no phantom dividers)", () => {
+    const out = applyErShapeFixes(ER_SVG);
+    // The rough.js fill paths start at mermaid's native extents (-30..30 and
+    // x=-12); a classDef stroke override paints them, so they must land exactly
+    // on the visible dividers, not inside the resized box as phantom columns.
+    const fills = [...out.matchAll(/<g class="divider"[^>]*>([\s\S]*?)<\/g>/g)]
+      .flatMap((g) => [...g[1].matchAll(/<path\b[^>]*>/g)].map((m) => m[0]))
+      .filter((tag) => /stroke="none"/.test(tag))
+      .map((tag) => / d="([^"]*)"/.exec(tag)![1]);
+    expect(fills).toContain('M-103.5 -9.375 L103.5 -9.375');
+    expect(fills).toContain("M-50 -9.375 L-50 63.875");
+    expect(fills.some((d) => d.includes("-30") || d.includes("-12 "))).toBe(false);
   });
 
   it("snaps a different-rank relationship to a straight vertical midpoint line", () => {
@@ -452,12 +468,17 @@ describe("optimizeKeysColumn", () => {
     `<g class="node default core" id="er-entity-KC-0" transform="translate(0,0)">` +
     `<g class="outer-path"><path d="${SMALL_BOX}" fill="#ffffff" stroke="none"/>` +
     `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/></g>` +
-    `<g class="divider"><path d="M-75 -9.375 L75 -9.375" stroke="none" fill="#ffffff"/>` +
+    // Fill paths at mermaid's native extents (distinct from the visible strokes)
+    // — they must be re-spanned onto the dividers, not left as phantom lines.
+    `<g class="divider"><path d="M-30 -9.375 L30 -9.375" stroke="none" fill="#ffffff"/>` +
     `<path d="M-75 -9.375 L75 -9.375" stroke="#1a1a1a"/></g>` +
-    `<g class="divider"><path d="M20 -9.375 L20 28.125" stroke="none" fill="#ffffff"/>` +
+    `<g class="divider"><path d="M-12 -9.375 L-12 28.125" stroke="none" fill="#ffffff"/>` +
     `<path d="M20 -9.375 L20 28.125" stroke="#1a1a1a"/></g>` +
     `<g style="" class="row-rect-odd"><path d="M-200 -9.375 L200 -9.375 L200 9.375 L-200 9.375" stroke="none" fill="#ffffff"/>` +
     `<path d="M-200 -9.375 L200 -9.375 L200 9.375 L-200 9.375" stroke="#1a1a1a" stroke-width="3" fill="none"/></g>` +
+    // Title centred at local x=0 (mermaid's native anchor) — must be re-centred
+    // on the shrunk box.
+    `<g class="label name" transform="translate(-50,-20)" style=""><foreignObject width="100" height="10"><div><span class="nodeLabel">KC</span></div></foreignObject></g>` +
     `<g class="label attribute-type" transform="translate(-50,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">int</span></div></foreignObject></g>` +
     `<g class="label attribute-name" transform="translate(40,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">id</span></div></foreignObject></g>` +
     `<g class="label attribute-keys" transform="translate(200,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">PK</span></div></foreignObject></g>` +
@@ -476,11 +497,32 @@ describe("optimizeKeysColumn", () => {
     // Name/type shift left by delta: 40-203 and 200-203.
     expect(xOf(out, "name")).toBe(-163);
     expect(xOf(out, "type")).toBe(-3);
-    // The keys|name divider moves left by delta: 20-203, re-spanned to the box
-    // bottom (63.875) by fixEntityBoxes first.
+    // The keys|name divider moves left by delta: 20-203, running from the title
+    // divider (y=-9.375) down to the box bottom (63.875).
     expect(out).toContain("M-183 -9.375 L-183 63.875");
     // Horizontal divider re-spans to the new right edge (248-203=45).
     expect(out).toContain("M-248 -9.375 L45 -9.375");
+    // The invisible fill paths (native extents -30..30 and x=-12) land exactly
+    // on the visible dividers — a classDef stroke override would otherwise paint
+    // them as phantom columns.
+    const fills = [...out.matchAll(/<g class="divider"[^>]*>([\s\S]*?)<\/g>/g)]
+      .flatMap((g) => [...g[1].matchAll(/<path\b[^>]*>/g)].map((m) => m[0]))
+      .filter((tag) => /stroke="none"/.test(tag))
+      .map((tag) => / d="([^"]*)"/.exec(tag)![1]);
+    expect(fills).toContain("M-183 -9.375 L-183 63.875");
+    expect(fills).toContain("M-248 -9.375 L45 -9.375");
+    expect(fills.some((d) => d.includes("-30") || d.startsWith("M-12 "))).toBe(false);
+  });
+
+  it("re-centres the title on the shrunk box", () => {
+    const out = applyErShapeFixes(KC_SVG);
+    // The title is natively centred at local x=0 (translate -50 for width 100);
+    // after the right edge moves to 45 the box centre is (-248+45)/2 = -101.5,
+    // so the title's left edge must land at -101.5 - 50 = -151.5.
+    const tx = parseFloat(
+      /class="label name" transform="translate\(([-\d.]+),/.exec(out)![1]
+    );
+    expect(tx).toBe(-151.5);
   });
 
   it("re-spans the attribute-row stripes to the shrunk box width", () => {

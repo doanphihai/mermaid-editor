@@ -133,10 +133,10 @@ Fix: shared helper `respanRowRects(inner, x0, x1)` rewrites every row-rect
 group's two paths (invisible fill + visible stroke) to a straight rectangle at
 the new box x-range, keeping each row's own y-band. Wired into:
 
-- `fixEntityBoxes` (after the divider re-span) with `[nx0, nx1]` � also
+- `fixEntityBoxes` (after the divider re-span) with `[nx0, nx1]` — also
   fixes the pre-existing `-4.5` residual on plume_site/deliverable_chunk/
   deliverable_plume, where the box was shrunk below mermaid's native width.
-- `optimizeKeysColumn` step 5 with `[x0, newBoxR]` � replaces the inline
+- `optimizeKeysColumn` step 5 with `[x0, newBoxR]` — replaces the inline
   version.
 
 Verification (`tools/elk-rr.svg`):
@@ -149,3 +149,45 @@ Verification (`tools/elk-rr.svg`):
 - `npx vitest run` 46/46 pass (new row-rect assertion in the
   `optimizeKeysColumn` describe block); `npx tsc --noEmit` clean;
   `npx vite build` clean.
+
+## Addendum — phantom divider fills (4-column bug) and title geometry
+
+Two further visual bugs found after the row-rect fix:
+
+**1. Entities rendered 4 columns instead of 3.** Each `<g class="divider">`
+holds TWO paths: the visible stroke at the correct x plus an invisible rough.js
+fill (`stroke="none"`) left at mermaid's NATIVE x. The `classDef core` override
+(`stroke:#2e7d32 !important`) strokes the fill too, so a fill left at the native
+x draws as a PHANTOM column divider inside the (differently-sized) box —
+flight_chunk's fills sat at native x=-38.89 (splitting the type column into a
+4th column) and x=170.84 (outside the box). The old re-span code in both
+`fixEntityBoxes` and `optimizeKeysColumn` skipped `stroke="none"` paths.
+
+Fix: shared helper `respanDividers(inner, x0, x1, y0, y1, shiftX = 0)` derives
+the true position/orientation from the visible stroke path, then rewrites BOTH
+fill and visible paths as clean straight lines there. Wired into
+`fixEntityBoxes` (`[nx0, nx1]`) and `optimizeKeysColumn` (`[x0, newBoxR]`,
+`-delta`). Test fixtures moved their fill paths to distinct native extents so
+the tests catch the phantom bug.
+
+**2. Vertical dividers crossed the title; the title sat right of centre.**
+`respanDividers` originally spanned verticals across the FULL box height, but
+mermaid's native column separators start at the horizontal line under the
+entity name — so the verticals drew through the title. And `optimizeKeysColumn`
+shrinks the box's RIGHT edge while mermaid centres the title at the ORIGINAL
+centre (local x=0), leaving the title right of the new centre.
+
+Fixes:
+
+- `respanDividers` now finds the topmost horizontal divider (the title
+  separator) and spans verticals from there down to the box bottom.
+- `optimizeKeysColumn` step 6 re-centres the title on the shrunk box:
+  `x = (x0 + newBoxR)/2 - foW/2`.
+
+Verification (`tools/elk-full.svg`): `title-div-check` — all 13 entities have
+`titleCx == boxCx` and every vertical divider top exactly at the title-divider
+y. Geometry suite unchanged from the plan-015 baseline: `gap-all` PASS
+(216.0/121.0), `par-scan` 2 residuals (37.55px + 57.33px = baseline),
+`hug-scan` tightest 28.00px, `geom-check` clean, `rowrect-scan` all gaps 0.
+`npx vitest run` 48/48 pass (updated divider expectations + new title-recentre
+test); `npx tsc --noEmit` clean; `npx vite build` clean.
