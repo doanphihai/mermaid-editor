@@ -209,10 +209,22 @@ const REFINE_PASSES = 6;
 /// cannot shuffle every connector onto a different edge for no gain.
 const SIDE_FLIP_PEN = 40;
 
-/// Number of coordinate-descent passes in `rearrangeSides` (plans/017). Each pass
-/// tries every endpoint on every side and keeps the best improving move; stops
-/// early once a pass changes nothing.
+/// Cap on coordinate-descent passes in `rearrangeSides` (plans/017). Each pass
+/// tries every endpoint on every side and keeps the single best improving move;
+/// the loop already breaks once a pass changes nothing, so this is only a safety
+/// ceiling. Each pass strictly decreases the proxy cost, so convergence is
+/// guaranteed. The blind proxy can still converge to a sides assignment that the
+/// real A* router renders worse (plans/020); that is corrected afterwards by the
+/// real-router-guided `SIDE_RIPUP_PASSES`, not by raising this cap.
 const ARRANGE_PASSES = 6;
+
+/// Cap on real-router-guided side rip-up passes (plans/020). After `rearrangeSides`
+/// locks the sides with its blind proxy, each endpoint's side is re-tried against
+/// the REAL A* router and the fan offsets; a flip is kept only when the real
+/// `routeCost` drops. This repairs proxy mispredictions (e.g. observable_site->
+/// chunk_site never taking its crossing-free left exit, complaint 1). Each pass
+/// accepts only strict improvements, so it is monotone and converges.
+const SIDE_RIPUP_PASSES = 8;
 
 /// Number of `clearCorridors` → `separateBoxes` sweeps. A nudge can create a
 /// box-box overlap, so we re-settle between sweeps; stops early once a sweep
@@ -1475,8 +1487,28 @@ export function fanOffsets(
     const box = boxes.get(key.slice(0, bar));
     const side = key.slice(bar + 1) as Side;
     if (!box) continue;
-    const sideLen = side === "left" || side === "right" ? box.y1 - box.y0 : box.x1 - box.x0;
-    const dist = distributeOffsets(ends.length, sideLen);
+    const vertical = side === "top" || side === "bottom";
+    const sideLen = vertical ? box.x1 - box.x0 : box.y1 - box.y0;
+    const sideStart = vertical ? box.x0 : box.y0;
+    let dist: number[];
+    if (ends.length === 1) {
+      // A lone connector on this side should aim straight at its counterpart, not
+      // at the box centre: `distributeOffsets(1, …)` returns the midpoint, which
+      // forces a Z-jog whenever the partner's cross coordinate differs (plans/020,
+      // complaint 3 — deliverable->deliverable_view jogged off-centre and then ran
+      // parallel to a neighbour). Align to the counterpart's cross coordinate when
+      // it lies on this side, clamped clear of the rounded corners; otherwise fall
+      // back to the midpoint so an out-of-range partner cannot pull the anchor onto
+      // a corner.
+      const cornerFloor = CORNER_RADIUS + 2;
+      const raw = ends[0].cross - sideStart;
+      dist =
+        raw >= 0 && raw <= sideLen
+          ? [Math.max(cornerFloor, Math.min(sideLen - cornerFloor, raw))]
+          : [sideLen / 2];
+    } else {
+      dist = distributeOffsets(ends.length, sideLen);
+    }
     ends.forEach((e, i) => offs.set(`${e.rel}|${e.end}`, dist[i]));
   }
   return offs;
@@ -1766,6 +1798,161 @@ export function groupEntities(svg: string): string {
   return applyEdits(svg, edits);
 }
 
+/// Count proper segment-segment crossings between all edge pairs of a routed
+/// polyline set (plans/020 XMIN). The cost-based rip-up above weights length and
+/// bends above crossings, so this real-geometry count is the acceptance
+/// criterion for the crossing-minimisation sweep below.
+export function countTrueCrossings(polys: Pt[][]): number {
+  let n = 0;
+  for (let j = 1; j < polys.length; j++)
+    for (let i = 0; i < j; i++) {
+      const A = polys[i], B = polys[j];
+      for (let ai = 0; ai < A.length - 1; ai++)
+        for (let bi = 0; bi < B.length - 1; bi++)
+          if (segIntersect(A[ai], A[ai + 1], B[bi], B[bi + 1])) n++;
+    }
+  return n;
+}
+
+/// Worst sub-floor parallel run between two polylines: the smallest axis-
+/// perpendicular distance over segment pairs that are parallel (same axis),
+/// overlap along it, and sit closer than PARALLEL_MIN. Infinity when the pair
+/// has no violation (plans/020 parNudge final report).
+export function worstParallelGap(A: Pt[], B: Pt[]): number {
+  let worst = Infinity;
+  for (let ai = 0; ai < A.length - 1; ai++)
+    for (let bi = 0; bi < B.length - 1; bi++) {
+      const a = A[ai], b = A[ai + 1], c = B[bi], d = B[bi + 1];
+      const av = a[0] === b[0], bv = c[0] === d[0];
+      if (av !== bv) continue;
+      if (av) {
+        const dist = Math.abs(a[0] - c[0]);
+        const ov = Math.min(b[1], d[1]) - Math.max(a[1], c[1]);
+        if (ov > 0 && dist < PARALLEL_MIN - 1e-6) worst = Math.min(worst, dist);
+      } else {
+        const dist = Math.abs(a[1] - c[1]);
+        const ov = Math.min(b[0], d[0]) - Math.max(a[0], c[0]);
+        if (ov > 0 && dist < PARALLEL_MIN - 1e-6) worst = Math.min(worst, dist);
+      }
+    }
+  return worst;
+}
+
+/// A point lies on a box's boundary when it is within the box's extent and on
+/// one of its four edges (1px tolerance). Used to detect the segment's own
+/// attached boxes, whose standoff zone the router legitimately enters at the
+/// attachment point (attached boxes use ENDPOINT_CLEAR, not STANDOFF).
+function onBoxEdge(p: Pt, b: Rect): boolean {
+  const eps = 1;
+  const inX = p[0] >= b.x0 - eps && p[0] <= b.x1 + eps;
+  const inY = p[1] >= b.y0 - eps && p[1] <= b.y1 + eps;
+  return (inX && (Math.abs(p[1] - b.y0) <= eps || Math.abs(p[1] - b.y1) <= eps)) ||
+         (inY && (Math.abs(p[0] - b.x0) <= eps || Math.abs(p[0] - b.x1) <= eps));
+}
+
+/// Parallel-floor post-pass (plans/020): `parallelPen` is distance-dominated,
+/// so a router-chosen elbow that lands a few px short of PARALLEL_MIN (e.g. a
+/// 56.49px run beside a partner's vertical) costs little and survives the
+/// rip-up/XMIN sweeps, which only flip attachment sides. This pass targets the
+/// violation directly: for each sub-floor parallel pair, move the offending
+/// segment of one edge just past the floor (away from the partner), keeping the
+/// rest of the polyline intact, and accept only when the new lane is clear of
+/// every box's standoff zone (except the segment's own attached boxes) and of
+/// every other edge's parallel run. Monotone: each nudge removes one violation
+/// and is clear-checked, so it cannot create a new one.
+export function nudgeParallel(
+  polys: Pt[][], boxes: Map<string, GBox>, log: string[]
+): void {
+  // A vertical run at column `x` spanning [ylo,yhi] is clear when it misses every
+  // box's standoff zone (except boxes the segment is attached to) and stays
+  // PARALLEL_MIN away from every other edge's vertical run over an overlapping
+  // y-range. rowClear is the horizontal twin.
+  const colClear = (x: number, ylo: number, yhi: number, self: number, segA: Pt, segB: Pt): boolean => {
+    for (const [key, b] of boxes) {
+      const r = inflate(b, STANDOFF);
+      if (x > r.x0 && x < r.x1 && yhi > r.y0 && ylo < r.y1) {
+        if (onBoxEdge(segA, b) || onBoxEdge(segB, b)) continue; // own attached box
+        log.push(`PARFIX COLBLOCK box ${key} x${x.toFixed(1)}`);
+        return false;
+      }
+    }
+    for (let t = 0; t < polys.length; t++) {
+      if (t === self) continue;
+      const P = polys[t];
+      for (let k = 0; k + 1 < P.length; k++) {
+        const p = P[k], q = P[k + 1];
+        if (p[0] !== q[0]) continue;
+        if (Math.abs(p[0] - x) < PARALLEL_MIN - 1e-6 &&
+            Math.min(p[1], q[1]) < yhi && Math.max(p[1], q[1]) > ylo) { log.push(`PARFIX COLBLOCK edge${t} x${p[0].toFixed(1)} vs ${x.toFixed(1)}`); return false; }
+      }
+    }
+    return true;
+  };
+  const rowClear = (y: number, xlo: number, xhi: number, self: number, segA: Pt, segB: Pt): boolean => {
+    for (const [, b] of boxes) {
+      const r = inflate(b, STANDOFF);
+      if (y > r.y0 && y < r.y1 && xhi > r.x0 && xlo < r.x1) {
+        if (onBoxEdge(segA, b) || onBoxEdge(segB, b)) continue;
+        return false;
+      }
+    }
+    for (let t = 0; t < polys.length; t++) {
+      if (t === self) continue;
+      const P = polys[t];
+      for (let k = 0; k + 1 < P.length; k++) {
+        const p = P[k], q = P[k + 1];
+        if (p[1] !== q[1]) continue;
+        if (Math.abs(p[1] - y) < PARALLEL_MIN - 1e-6 &&
+            Math.min(p[0], q[0]) < xhi && Math.max(p[0], q[0]) > xlo) return false;
+      }
+    }
+    return true;
+  };
+  const PAR_FIX_PASSES = 6;
+  for (let pass = 0; pass < PAR_FIX_PASSES; pass++) {
+    let improved = false;
+    for (let i = 0; i < polys.length; i++) {
+      for (let j = i + 1; j < polys.length; j++) {
+        if (!polys[i].length || !polys[j].length) continue;
+        for (let ai = 0; ai < polys[i].length - 1 && !improved; ai++) {
+          const a = polys[i][ai], b = polys[i][ai + 1];
+          for (let bi = 0; bi < polys[j].length - 1; bi++) {
+            const c = polys[j][bi], d = polys[j][bi + 1];
+            if (a[0] === b[0] && c[0] === d[0]) {
+              const dist = Math.abs(a[0] - c[0]);
+              const ov = Math.min(b[1], d[1]) - Math.max(a[1], c[1]);
+              if (ov <= 0 || dist >= PARALLEL_MIN - 1e-6) continue;
+              const dir = a[0] >= c[0] ? 1 : -1;
+              const newx = a[0] + dir * (PARALLEL_MIN - dist + 0.01);
+              const ylo = Math.min(a[1], b[1]), yhi = Math.max(a[1], b[1]);
+              const oldx = a[0];
+              if (colClear(newx, ylo, yhi, i, a, b)) {
+                polys[i][ai][0] = newx; polys[i][ai + 1][0] = newx;
+                log.push(`PARFIX NUDGE p${pass} i${i} seg${ai} x ${oldx.toFixed(2)}->${newx.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
+                improved = true;
+              }
+            } else if (a[1] === b[1] && c[1] === d[1]) {
+              const dist = Math.abs(a[1] - c[1]);
+              const ov = Math.min(b[0], d[0]) - Math.max(a[0], c[0]);
+              if (ov <= 0 || dist >= PARALLEL_MIN - 1e-6) continue;
+              const dir = a[1] >= c[1] ? 1 : -1;
+              const newy = a[1] + dir * (PARALLEL_MIN - dist + 0.01);
+              const xlo = Math.min(a[0], b[0]), xhi = Math.max(a[0], b[0]);
+              const oldy = a[1];
+              if (rowClear(newy, xlo, xhi, i, a, b)) {
+                polys[i][ai][1] = newy; polys[i][ai + 1][1] = newy;
+                log.push(`PARFIX NUDGE p${pass} i${i} seg${ai} y ${oldy.toFixed(2)}->${newy.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
+                improved = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!improved) break;
+  }
+}
+
 /// Snap every relationship line's endpoints onto entity edges and rebuild the
 /// line as straight/rounded-elbow segments, with two upgrades over the old
 /// midpoint snapping (see plans/006):
@@ -1826,7 +2013,9 @@ function routeRelationships(svg: string): string {
   // Pass 2/3: group endpoints by (entity, side) and fan each group out along its
   // side, ordered by cross coordinate. Shared with the attachment search's proxy
   // (fanOffsets) so the search scores the exact geometry the router will use.
-  const offs = fanOffsets(boxes, rels, arranged); // `${rel}|${end}` -> offset along side
+  // `let` because the real-router-guided side rip-up below re-derives it after
+  // each candidate side flip (routeOne reads it from this closure).
+  let offs = fanOffsets(boxes, rels, arranged); // `${rel}|${end}` -> offset along side
 
   // Route every relationship into a polyline: a perpendicular stub off each
   // attached edge (guaranteed standoff), then an obstacle-aware A* corridor
@@ -1835,7 +2024,7 @@ function routeRelationships(svg: string): string {
   // Per-edge router. `obstacles` are the other edges' current polylines; when
   // empty this is the initial pass, when supplied it is a rip-up & reroute
   // candidate (plans/009). Returns the full polyline including both stubs.
-  const routeOne = (i: number, obstacles: Pt[][]): Pt[] => {
+  const routeOne = (i: number, obstacles: Pt[][], extra: Rect[] = []): Pt[] => {
     const [sa, sb] = arranged[i];
     if (!sa || !sb) return [];
     const ba = boxes.get(rels[i].ids[0])!, bb = boxes.get(rels[i].ids[1])!;
@@ -1845,8 +2034,10 @@ function routeRelationships(svg: string): string {
 
     // Obstacles: every box inflated by STANDOFF, except the two boxes this
     // connector attaches to, inflated by only ENDPOINT_CLEAR (the line lands on
-    // their border, so it must be allowed to touch them).
-    const rects: Rect[] = [];
+    // their border, so it must be allowed to touch them). `extra` adds hard
+    // rects (used by the parallel-floor post-pass to keep a clear lane around a
+    // partner edge's segments).
+    const rects: Rect[] = [...extra];
     for (const [key, b] of boxes) {
       rects.push(inflate(b, key === rels[i].ids[0] || key === rels[i].ids[1] ? ENDPOINT_CLEAR : STANDOFF));
     }
@@ -1880,6 +2071,128 @@ function routeRelationships(svg: string): string {
   // Rip-up & reroute: repeatedly re-route each edge against the others, keeping
   // only improvements, to remove endpoint piercings and collinear overlaps.
   refineRoutes(polys, routeOne);
+
+  // Real-router-guided side rip-up (plans/020): rearrangeSides locks the sides
+  // with a blind elbow proxy, which can converge to an assignment the real A*
+  // router renders worse (e.g. observable_site->chunk_site kept a bottom exit
+  // that crossed observable_site->plume_site instead of its crossing-free left
+  // exit, complaint 1). Re-try each endpoint's side against the REAL router and
+  // the re-derived fan offsets, keeping a flip only when the real `routeCost`
+  // drops. Each pass accepts only strict improvements, so it is monotone and
+  // converges; a final refineRoutes lets the neighbours settle against the
+  // chosen sides.
+  const ALL_SIDES: Side[] = ["top", "bottom", "left", "right"];
+  const ripLog: string[] = [];
+  for (let pass = 0; pass < SIDE_RIPUP_PASSES; pass++) {
+    let improved = false;
+    for (let i = 0; i < polys.length; i++) {
+      for (let end = 0; end < 2; end++) {
+        const cur = arranged[i][end];
+        if (!cur) continue;
+        const obs = polys.filter((_, j) => j !== i && _.length);
+        const curCost = routeCost(polys[i], obs);
+        let bestSide = cur.side;
+        let bestCost = curCost;
+        for (const alt of ALL_SIDES) {
+          if (alt === cur.side) continue;
+          arranged[i][end] = { side: alt, cross: cur.cross };
+          offs = fanOffsets(boxes, rels, arranged);
+          const cand = routeOne(i, obs);
+          if (!cand.length) continue;
+          const c = routeCost(cand, obs);
+          if (c < bestCost - 1e-6) { bestCost = c; bestSide = alt; }
+        }
+        arranged[i][end] = { side: bestSide, cross: cur.cross };
+        offs = fanOffsets(boxes, rels, arranged);
+        if (bestSide !== cur.side) {
+          const cand = routeOne(i, obs);
+          if (cand.length && routeCost(cand, obs) < curCost - 1e-6) {
+            polys[i] = cand;
+            improved = true;
+            ripLog.push(`RIPUP ACCEPT p${pass} i${i} e${end} ${cur.side}->${bestSide} ${curCost.toFixed(1)}->${bestCost.toFixed(1)}`);
+          }
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  refineRoutes(polys, routeOne);
+
+  // Crossing-minimisation rip-up (plans/020): `routeCost` weights length and
+  // bends above crossings, so the rip-up above can reject a side flip that
+  // removes one crossing but adds length even when the crossing count drops
+  // (e.g. observable_site->plume_site kept a bottom exit crossing
+  // observable_site->chunk_site because its crossing-free left exit was
+  // longer). This pass therefore flips an endpoint's side only when the REAL
+  // crossing count strictly decreases, ties broken by `routeCost`, re-routing
+  // with the real A* router against the other edges' current polylines.
+  const XMIN_PASSES = 8;
+  const xminSweep = (): void => {
+    for (let pass = 0; pass < XMIN_PASSES; pass++) {
+      let improved = false;
+      for (let i = 0; i < polys.length; i++) {
+        if (!polys[i].length) continue;
+        for (let end = 0; end < 2; end++) {
+          const cur = arranged[i][end];
+          if (!cur) continue;
+          const obs = polys.filter((_, j) => j !== i && _.length);
+          const curCost = routeCost(polys[i], obs);
+          const curCross = countTrueCrossings(polys);
+          let bestSide = cur.side, bestCost = curCost, bestCross = curCross;
+          for (const alt of ALL_SIDES) {
+            if (alt === cur.side) continue;
+            arranged[i][end] = { side: alt, cross: cur.cross };
+            offs = fanOffsets(boxes, rels, arranged);
+            const cand = routeOne(i, obs);
+            if (!cand.length) continue;
+            const c = routeCost(cand, obs);
+            const saved = polys[i];
+            polys[i] = cand;
+            const xc = countTrueCrossings(polys);
+            polys[i] = saved;
+            if (xc < bestCross || (xc === bestCross && c < bestCost - 1e-6)) {
+              bestCross = xc; bestCost = c; bestSide = alt;
+            }
+          }
+          arranged[i][end] = { side: bestSide, cross: cur.cross };
+          offs = fanOffsets(boxes, rels, arranged);
+          if (bestSide !== cur.side) {
+            const cand = routeOne(i, obs);
+            if (cand.length) {
+              polys[i] = cand;
+              improved = true;
+              ripLog.push(`XMIN ACCEPT p${pass} i${i} e${end} ${cur.side}->${bestSide} cross ${curCross}->${bestCross} cost ${curCost.toFixed(1)}->${routeCost(cand, obs).toFixed(1)}`);
+            }
+          }
+        }
+      }
+      if (!improved) break;
+    }
+  };
+  xminSweep();
+  refineRoutes(polys, routeOne);
+  xminSweep();
+
+  // Parallel-floor post-pass (plans/020): `parallelPen` is distance-dominated,
+  // so a router-chosen elbow that lands a few px short of PARALLEL_MIN (e.g. a
+  // 56.49px run beside a partner's vertical) costs little and survives the
+  // rip-up/XMIN sweeps, which only flip attachment sides. This pass targets the
+  // violation directly: for each pair whose segments run parallel closer than
+  // PARALLEL_MIN, re-route one edge with the partner's polyline inflated to hard
+  // rects of width PARALLEL_MIN, so the grid gains lanes exactly at the floor and
+  // the elbow lands on (or beyond) it. Accept only when the violation shrinks,
+  // crossings do not rise, and the cost stays near the old one.
+  nudgeParallel(polys, boxes, ripLog);
+  // Final parallel-floor report: worst remaining sub-floor run across all pairs.
+  let worstPar = Infinity, worstPair = "";
+  for (let j = 1; j < polys.length; j++)
+    for (let i = 0; i < j; i++) {
+      if (!polys[i].length || !polys[j].length) continue;
+      const w = worstParallelGap(polys[i], polys[j]);
+      if (w < worstPar) { worstPar = w; worstPair = `i${i} j${j}`; }
+    }
+  ripLog.push(`PARFIX DONE worst ${worstPar === Infinity ? "none" : `${worstPar.toFixed(2)} (${worstPair})`}`);
+  (globalThis as { __RIPUP_LOG__?: string[] }).__RIPUP_LOG__ = ripLog;
 
   // Crossings: for each pair, the higher-index line gets a hop at the crossing.
   const hopList: Hop[][] = polys.map(() => []);

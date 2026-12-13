@@ -8,6 +8,11 @@ import src from "../notes/big-er.mermaid";
 const el = document.getElementById("out") as HTMLElement;
 renderMermaid(src, el)
   .then((err) => {
+    const log = (globalThis as { __RIPUP_LOG__?: string[] }).__RIPUP_LOG__ || [];
+    const pre = document.createElement("pre");
+    pre.id = "ripup-log";
+    pre.textContent = log.join("\n");
+    document.body.appendChild(pre);
     document.title = err ? "err" : "done";
   })
   .catch(() => {

@@ -28,6 +28,9 @@ import {
   arrangeProxy,
   fanOffsets,
   groupEntities,
+  countTrueCrossings,
+  worstParallelGap,
+  nudgeParallel,
   type Side,
   type GBox,
 } from "./er-shapes";
@@ -823,5 +826,163 @@ describe("groupEntities", () => {
     const c = rectOf(out, "flight_chunk");
     expect(a[3]).toBeCloseTo(b[3], 6);
     expect(b[3]).toBeCloseTo(c[3], 6);
+  });
+});
+
+/// plans/020: the lone-connector alignment fix in `fanOffsets`, the XMIN
+/// crossing counter, and the parallel-floor post-pass (`nudgeParallel`).
+describe("plans/020 attachment alignment + parallel floor", () => {
+  const box = (x0: number, y0: number, x1: number, y1: number): GBox => ({
+    x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2,
+  });
+  /// cornerFloor = CORNER_RADIUS + 2 = 10 (mirrors the clamp in fanOffsets).
+  const CORNER_FLOOR = 10;
+  /// Mirrors the internal `Pt` / rels tuple types so literals type-check.
+  type Pt = [number, number];
+  type Rels = { ids: [string, string] }[];
+
+  it("aims a lone connector straight at its counterpart's cross coordinate", () => {
+    // A (bottom side, length 200) and B stacked below it. attachSide stores the
+    // COUNTERPART's cross coordinate, so each anchor lands on the partner's
+    // centre line. Offsets are measured from the side's start (sideStart), so
+    // B's anchor is cross - B.x0 = 100 - 50 = 50, giving point x = 50 + 50 = 100
+    // = A.cx. The old midpoint behaviour would put A at 100 (not 150) and B at
+    // 150 (not 100), forcing a Z-jog.
+    const A = box(0, 0, 200, 100); // A.cx = 100
+    const B = box(50, 300, 250, 400); // B.cx = 150
+    const boxes = new Map<string, GBox>([["A", A], ["B", B]]);
+    const rels: Rels = [{ ids: ["A", "B"] }];
+    const sides: ({ side: Side; cross: number } | null)[][] = [
+      [{ side: "bottom", cross: 150 }, { side: "top", cross: 100 }],
+    ];
+    const offs = fanOffsets(boxes, rels, sides);
+    expect(offs.get("0|0")).toBeCloseTo(150, 6); // A aims at B.cx (offset from x0=0)
+    expect(offs.get("0|1")).toBeCloseTo(50, 6); // B aims at A.cx (offset from x0=50)
+  });
+
+  it("clamps the aligned anchor clear of the rounded corners", () => {
+    // Counterpart cross at 5px along a 200px side would sit on the corner; the
+    // clamp pushes it to cornerFloor (10).
+    const A = box(0, 0, 200, 100);
+    const B = box(0, 300, 10, 400);
+    const boxes = new Map<string, GBox>([["A", A], ["B", B]]);
+    const rels: Rels = [{ ids: ["A", "B"] }];
+    const sides: ({ side: Side; cross: number } | null)[][] = [
+      [{ side: "bottom", cross: 5 }, { side: "top", cross: 100 }],
+    ];
+    const offs = fanOffsets(boxes, rels, sides);
+    expect(offs.get("0|0")).toBeCloseTo(CORNER_FLOOR, 6);
+  });
+
+  it("falls back to the midpoint when the counterpart is off the side", () => {
+    // B.cx = 550 lies beyond A's 200px bottom side; the anchor must fall back to
+    // the midpoint (100) rather than clamp onto the far corner.
+    const A = box(0, 0, 200, 100);
+    const B = box(500, 300, 600, 400);
+    const boxes = new Map<string, GBox>([["A", A], ["B", B]]);
+    const rels: Rels = [{ ids: ["A", "B"] }];
+    const sides: ({ side: Side; cross: number } | null)[][] = [
+      [{ side: "bottom", cross: 550 }, { side: "top", cross: 100 }],
+    ];
+    const offs = fanOffsets(boxes, rels, sides);
+    expect(offs.get("0|0")).toBeCloseTo(100, 6);
+  });
+
+  it("keeps fanning multiple connectors on the same side", () => {
+    // Two edges share A's bottom side: the group takes the distributeOffsets
+    // path, so the anchors differ and stay clear of the corners.
+    const A = box(0, 0, 200, 100);
+    const B = box(0, 300, 100, 400);
+    const C = box(200, 300, 300, 400);
+    const boxes = new Map<string, GBox>([["A", A], ["B", B], ["C", C]]);
+    const rels: Rels = [{ ids: ["A", "B"] }, { ids: ["A", "C"] }];
+    const sides: ({ side: Side; cross: number } | null)[][] = [
+      [{ side: "bottom", cross: 50 }, { side: "top", cross: 50 }],
+      [{ side: "bottom", cross: 250 }, { side: "top", cross: 250 }],
+    ];
+    const offs = fanOffsets(boxes, rels, sides);
+    const o0 = offs.get("0|0")!, o1 = offs.get("1|0")!;
+    expect(o0).not.toBeCloseTo(o1, 6);
+    expect(o0).toBeGreaterThanOrEqual(CORNER_FLOOR);
+    expect(o1).toBeLessThanOrEqual(200 - CORNER_FLOOR);
+  });
+
+  it("countTrueCrossings counts X crossings and ignores parallel runs", () => {
+    const x1: Pt[] = [[0, 0], [10, 10]];
+    const x2: Pt[] = [[10, 0], [0, 10]];
+    expect(countTrueCrossings([x1, x2])).toBe(1);
+    // Two disjoint crossings against one horizontal rail.
+    const rail: Pt[] = [[0, 0], [20, 0]];
+    const c1: Pt[] = [[10, -5], [10, 5]];
+    const c2: Pt[] = [[15, -5], [15, 5]];
+    expect(countTrueCrossings([rail, c1, c2])).toBe(2);
+    // Parallel, non-overlapping-in-x runs never cross.
+    const p1: Pt[] = [[0, 0], [0, 10]];
+    const p2: Pt[] = [[5, 0], [5, 10]];
+    expect(countTrueCrossings([p1, p2])).toBe(0);
+  });
+
+  it("worstParallelGap reports sub-floor runs only", () => {
+    const A: Pt[] = [[0, 0], [0, 100]];
+    const near: Pt[] = [[56.49, 10], [56.49, 50]];
+    expect(worstParallelGap(A, near)).toBeCloseTo(56.49, 6);
+    const atFloor: Pt[] = [[60, 10], [60, 50]];
+    expect(worstParallelGap(A, atFloor)).toBe(Infinity);
+    const noOverlap: Pt[] = [[56.49, 200], [56.49, 300]];
+    expect(worstParallelGap(A, noOverlap)).toBe(Infinity);
+    // Horizontal twin.
+    const hA: Pt[] = [[0, 0], [100, 0]];
+    const hNear: Pt[] = [[10, 56.49], [50, 56.49]];
+    expect(worstParallelGap(hA, hNear)).toBeCloseTo(56.49, 6);
+  });
+
+  it("nudgeParallel moves a sub-floor run just past the floor", () => {
+    // Mirrors the real `_11`/`_15` pair: two verticals 56.44px apart. The nudge
+    // moves edge 0's segment away from the partner to exactly PARALLEL_MIN+0.01.
+    const polys: Pt[][] = [
+      [[1960, 781.5], [1960, 3218]],
+      [[1903.559, 2261.5], [1903.559, 3766.75]],
+    ];
+    const log: string[] = [];
+    nudgeParallel(polys, new Map(), log);
+    expect(polys[0][0][0]).toBeCloseTo(1963.569, 3);
+    expect(polys[0][1][0]).toBeCloseTo(1963.569, 3);
+    // Partner untouched, and the gap now clears the floor.
+    expect(polys[1][0][0]).toBeCloseTo(1903.559, 6);
+    expect(Math.abs(polys[0][0][0] - polys[1][0][0])).toBeGreaterThanOrEqual(60);
+    expect(log.some((l) => l.startsWith("PARFIX NUDGE"))).toBe(true);
+  });
+
+  it("nudgeParallel skips the segment's own attached box", () => {
+    // The nudged segment starts on a box's bottom edge; that box's standoff zone
+    // must not block the nudge (attached boxes use ENDPOINT_CLEAR, not STANDOFF).
+    const polys: Pt[][] = [
+      [[1960, 781.5], [1960, 3218]],
+      [[1903.559, 2261.5], [1903.559, 3766.75]],
+    ];
+    const boxes = new Map<string, GBox>([
+      ["flight_line", box(1900, 700, 2020, 781.5)], // segment start on its bottom edge
+    ]);
+    const log: string[] = [];
+    nudgeParallel(polys, boxes, log);
+    expect(polys[0][0][0]).toBeCloseTo(1963.569, 3);
+    expect(log.some((l) => l.includes("COLBLOCK box"))).toBe(false);
+  });
+
+  it("nudgeParallel refuses a lane blocked by another box", () => {
+    // A box the segment is NOT attached to sits in the target lane: the nudge is
+    // rejected and the polyline is left untouched.
+    const polys: Pt[][] = [
+      [[1960, 781.5], [1960, 3218]],
+      [[1903.559, 2261.5], [1903.559, 3766.75]],
+    ];
+    const boxes = new Map<string, GBox>([
+      ["blocker", box(1950, 1000, 2050, 3000)], // inflated zone covers x=1963.57
+    ]);
+    const log: string[] = [];
+    nudgeParallel(polys, boxes, log);
+    expect(polys[0][0][0]).toBeCloseTo(1960, 6);
+    expect(polys[0][1][0]).toBeCloseTo(1960, 6);
+    expect(log.some((l) => l.includes("COLBLOCK box blocker"))).toBe(true);
   });
 });
