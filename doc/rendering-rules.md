@@ -307,10 +307,19 @@ Inside `routeRelationships`: `rearrangeSides` → `fanOffsets` → A* per edge �
 
 ---
 
-## Current measured state (big-er test case, post-font)
+## Current measured state (huge-sample test case, post-perf)
 
-- Crossings: **3**, all hop-arced (`_5`×`_11`, `_11`×`_15`, `_10`×`_18`) — below
-  the Miro reference's 9.
-- Parallel violations: **1** (`_11`×`_12`, 29.08px) — corridor-locked; segment
-  nudges alone cannot reach 0 without cascading box/route changes.
-- Suite: 113 tests / 9 files green; `tsc --noEmit` and `vite build` clean.
+- Scale: 68 entities / 90 relationships (`notes/huge-sample.mermaid`, 692 lines).
+- Crossings: **67** true crossings, all hop-arced (skip 0) — the diagram is dense
+  enough that most pairs cross once; hop arcs keep them visually clean.
+- Parallel violations: **29** runs below the 60px floor, worst gap **23.09px**
+  (`par-scan` exits 0 on the floor check); corridor-locked pairs cannot be
+  nudged further without cascading box/route changes.
+- Render wall time: **~10.1s** headless (virtual-time-budget=600000), of which
+  ~3s is mermaid.render + ELK and ~7s is `applyErShapeFixes` (routeRelationships
+  ≈ 98% of that). A* counters: 2083 calls / 4.13M pops / 28.9M cells / 9.04M
+  segment tests — deterministic across runs.
+- The app no longer freezes during the render: post-processing runs in a Web
+  Worker (`src/lib/er-worker.ts`) with an inline fallback, and the toolbar shows
+  a "Rendering…" badge while it runs.
+- Suite: 115 tests / 9 files green; `tsc --noEmit` and `vite build` clean.

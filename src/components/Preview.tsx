@@ -32,14 +32,21 @@ export function Preview({ source }: Props) {
   // Right-click pan: start client position + scroll offsets at grab time.
   const panRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
   const [panning, setPanning] = useState(false);
+  // True while a render is in flight so the toolbar can show a busy badge; the
+  // heavy ER post-processing runs in a worker, so the panes stay interactive.
+  const [rendering, setRendering] = useState(false);
 
   useEffect(() => {
     const gen = ++genRef.current;
     const run = debounce(() => {
       if (!host.current) return;
+      setRendering(true);
       renderMermaid(source, host.current, () => gen === genRef.current).then(
         (err) => {
-          if (gen === genRef.current) setError(err);
+          if (gen === genRef.current) {
+            setError(err);
+            setRendering(false);
+          }
         }
       );
     }, 150);
@@ -130,6 +137,7 @@ export function Preview({ source }: Props) {
     <div className="preview">
       <div className="preview-toolbar">
         <span className="badge">Preview</span>
+        {rendering && <span className="badge busy">Rendering…</span>}
         <div className="spacer" />
         <button onClick={() => applyZoom(zoomRef.current - 0.25)}>−</button>
         <span className="zoom">{Math.round(zoom * 100)}%</span>

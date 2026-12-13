@@ -7,6 +7,11 @@ import { renderMermaid } from "../src/lib/mermaid";
 import src from "../notes/huge-sample.mermaid";
 
 const el = document.getElementById("out") as HTMLElement;
+// ?nofix skips the ER post-processing so the harness can time mermaid.render +
+// ELK layout alone (perf split probe).
+if (location.search.includes("nofix")) {
+  (globalThis as { __ER_NO_FIX__?: boolean }).__ER_NO_FIX__ = true;
+}
 // Wait for the web font (linked in elk-full-page.html) so mermaid's text
 // measurement matches the live app, which has the font loaded at startup.
 Promise.all([

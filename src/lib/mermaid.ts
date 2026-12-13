@@ -5,6 +5,68 @@ import { ER_THEME_VARIABLES, ER_CSS } from "./er-theme";
 import { applyErShapeFixes, stripErNotes } from "./er-shapes";
 import { log, describeSource } from "./logger";
 
+// The ER post-processing pipeline is pure string-in/string-out, so it runs in a
+// Web Worker off the main thread (plans/022): a huge diagram can take seconds to
+// process, and doing that inline froze the editor and preview panes. mermaid.render
+// stays on the main thread (it measures text via the DOM); only the returned SVG is
+// handed to the worker.
+let worker: Worker | null = null;
+let workerBroken = false;
+let workerSeq = 0;
+const workerPending = new Map<number, { res: (s: string) => void; rej: (e: Error) => void }>();
+
+/// Append the worker's per-pass log into the page's __RIPUP_LOG__ so the
+/// headless harness (which dumps that array into its DOM) keeps its
+/// instrumentation even though the passes ran off-thread.
+function mergeWorkerLog(log: string[] | undefined): void {
+  if (!log) return;
+  const g = globalThis as { __RIPUP_LOG__?: string[] };
+  (g.__RIPUP_LOG__ ??= []).push(...log);
+}
+
+function fixInWorker(svg: string): Promise<string> {
+  // If the worker script could not load (e.g. the headless esbuild harness,
+  // where esbuild does not split out worker chunks and the raw .ts URL fails
+  // to parse), fail fast so renderMermaid falls back to inline processing.
+  if (workerBroken) return Promise.reject(new Error("worker unavailable"));
+  if (!worker) {
+    // Classic worker (not module): bundlers inline all imports into the
+    // worker file, and classic workers load from file:// where module workers
+    // are blocked by CORS. If the script fails to load (e.g. the headless
+    // esbuild harness, which does not split worker chunks), onerror fires and
+    // renderMermaid falls back to inline processing.
+    worker = new Worker(new URL("./er-worker.ts", import.meta.url));
+    worker.onmessage = (e: MessageEvent<{
+      id: number; svg?: string; error?: string; log?: string[]; progress?: string;
+    }>) => {
+      const d = e.data;
+      // Live progress relay: mirrors what passLog does on the main thread, so
+      // the CDP probe (and the app) can see which pass is running.
+      if (d.progress !== undefined) {
+        document.title = `pass:${d.progress}`;
+        return;
+      }
+      const p = workerPending.get(d.id);
+      if (!p) return;
+      workerPending.delete(d.id);
+      mergeWorkerLog(d.log);
+      if (d.error) p.rej(new Error(d.error));
+      else p.res(d.svg!);
+    };
+    worker.onerror = (e) => {
+      for (const [, p] of workerPending) p.rej(new Error(e.message));
+      workerPending.clear();
+      worker = null;
+      workerBroken = true;
+    };
+  }
+  const id = ++workerSeq;
+  return new Promise((res, rej) => {
+    workerPending.set(id, { res, rej });
+    worker!.postMessage({ id, svg });
+  });
+}
+
 let initialized = false;
 
 /// Full mermaid config for a given layout engine.
@@ -89,8 +151,27 @@ export async function renderMermaid(
     }
     // Post-process ER diagrams to match the reference renders: rounded entity
     // corners + orthogonal relationship lines (plans/003). No-op for other
-    // diagram types.
-    el.innerHTML = applyErShapeFixes(svg);
+    // diagram types. Runs in a worker so the main thread stays responsive; if
+    // the worker is unavailable (e.g. a locked-down CSP) fall back to inline.
+    let fixed: string;
+    // Perf-probe escape hatch (headless harness sets ?nofix): skip the ER
+    // post-processing to time mermaid.render + ELK layout on its own.
+    if ((globalThis as { __ER_NO_FIX__?: boolean }).__ER_NO_FIX__) {
+      el.innerHTML = svg;
+      log(`render: ok id=${id} svgLen=${svg.length} (nofix)`);
+      return null;
+    }
+    try {
+      fixed = await fixInWorker(svg);
+    } catch {
+      log(`render: worker failed id=${id}, falling back to inline`);
+      fixed = applyErShapeFixes(svg);
+    }
+    if (isCurrent && !isCurrent()) {
+      log(`render: superseded id=${id}, DOM write skipped`);
+      return null;
+    }
+    el.innerHTML = fixed;
     log(`render: ok id=${id} svgLen=${svg.length}`);
     return null;
   } catch (e) {

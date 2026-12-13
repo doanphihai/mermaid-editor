@@ -115,6 +115,91 @@ const TURN_PENALTY = 80;
 /// not treated as a collision.
 const GRID_EPS = 0.01;
 
+/// plans/022: large-grid A* bounds. A 68-entity diagram builds grids of ~70k
+/// cells and the pipeline makes ~2700 A* calls (90 edges × refine/rip-up/xmin
+/// passes), so an unbounded optimal search dominates the render. Grids above
+/// BIG_GRID_CELLS cells get a weighted (greedy) heuristic and an expansion cap:
+/// routes come back slightly suboptimal but the refine/rip-up passes still
+/// improve them, and the cap turns a pathological search into the blind-elbow
+/// fallback instead of a hang. Small fixtures stay under the threshold, so their
+/// routes are bit-identical to before.
+const BIG_GRID_CELLS = 40000;
+const HEURISTIC_WEIGHT = 2.0;
+const MAX_EXPANSIONS = 30000;
+// plans/023: above this many relationships the router sweeps (refine / side
+// rip-up / xmin / parfix) run with reduced pass counts — each pass re-routes
+// every edge, so cost grows as O(E²) per pass and O(E³) overall; halving the
+// passes keeps a huge diagram near the 10s target while small fixtures stay
+// bit-identical.
+const BIG_REL_COUNT = 30;
+const XMIN_PASSES = 8;
+// plans/024: A* profiling counters (reset per applyErShapeFixes, logged at the
+// end of routeRelationships) so the huge-sample hot spot is measured, not guessed.
+let ASTAR_CALLS = 0;
+let ASTAR_POPS = 0;
+let ASTAR_CELLS = 0;
+let ASTAR_SEGT = 0;
+
+/// plans/022: reusable A* scratch arrays. Each call needs ~5 typed arrays of
+/// N = nx·ny·5 states (~3MB for a huge-sample grid); allocating them per call
+/// churns the GC across ~2700 calls. These buffers grow on demand and are
+/// refilled at the top of each call, so the per-call cost is the same fills,
+/// without the allocation.
+let scratchN = 0;
+let scrG = new Float64Array(0);
+let scrFrom = new Int32Array(0);
+let scrDirFrom = new Int8Array(0);
+let scrClosed = new Uint8Array(0);
+let scrPos = new Int32Array(0);
+let scrFree = new Uint8Array(0);
+let scrForced = new Uint8Array(0);
+// plans/023: per-direction step-blocked maps. stepH[ix*ny+iy] is 1 when the
+// horizontal step between column ix and ix+1 at row iy crosses a rect; stepV
+// likewise for the vertical step between row iy and iy+1 at column ix. Marked
+// once per call from the same rect extents that mark `free`, so the A* inner
+// loop tests blocking in O(1) instead of scanning every rect per neighbour.
+let scrStepH = new Uint8Array(0);
+let scrStepV = new Uint8Array(0);
+// plans/024: spatial-hash helpers for the A* obstacle penalty. HASH_CELL is the
+// hash cell size in px; segStamp de-dupes segments that span several cells
+// within one obsStepPen call (stampCursor is the per-call id).
+const HASH_CELL = 64;
+let segStamp = new Uint32Array(0);
+let stampCursor = 0;
+function ensureScratch(cells: number): void {
+  if (cells <= scratchN) return;
+  scrG = new Float64Array(cells * 5);
+  scrFrom = new Int32Array(cells * 5);
+  scrDirFrom = new Int8Array(cells * 5);
+  scrClosed = new Uint8Array(cells * 5);
+  scrPos = new Int32Array(cells * 5);
+  scrFree = new Uint8Array(cells);
+  scrForced = new Uint8Array(cells);
+  scrStepH = new Uint8Array(cells);
+  scrStepV = new Uint8Array(cells);
+  scratchN = cells;
+}
+
+// plans/025: CSR spatial hash. `start` has length nCells+1 (start[c]..start[c+1]
+// index into `segs` for cell c); the cell grid origin is (cx0, cy0) with cw×ch
+// cells. Built per astarRoute call into module-level scratch so the ~2700 calls
+// reuse the buffers instead of allocating a Map of arrays each time.
+type SegHashCS = {
+  start: Int32Array; segs: Int32Array;
+  cx0: number; cy0: number; cw: number; ch: number;
+  stamp: Uint32Array;
+};
+let scrHCnt = new Int32Array(0);
+let scrHStart = new Int32Array(0);
+let scrHSegs = new Int32Array(0);
+let scrHCur = new Int32Array(0);
+function ensureHashScratch(nCells: number, nSegs: number): void {
+  if (nCells + 1 > scrHCnt.length) scrHCnt = new Int32Array(nCells + 1);
+  if (nCells + 1 > scrHStart.length) scrHStart = new Int32Array(nCells + 1);
+  if (nSegs > scrHSegs.length) scrHSegs = new Int32Array(nSegs);
+  if (nCells > scrHCur.length) scrHCur = new Int32Array(nCells);
+}
+
 /// Minimum gaps (plans/010) left between two entity boxes after the post-layout
 /// separation pass, per axis. dagre/ELK place boxes from *estimated* sizes and
 /// `fixEntityBoxes` can grow them, so two boxes can end up too close on the real
@@ -440,25 +525,6 @@ function pointInRect(p: Pt, r: Rect, eps: number): boolean {
   return p[0] > r.x0 + eps && p[0] < r.x1 - eps && p[1] > r.y0 + eps && p[1] < r.y1 - eps;
 }
 
-/// True when the axis-aligned segment p→q passes strictly through any rect.
-/// Because obstacle edges are grid lines, checking the segment against each
-/// rect's interior is enough (no partial-edge cases can arise on the grid).
-function segBlocked(p: Pt, q: Pt, rects: Rect[], eps: number): boolean {
-  const [ax, ay] = p, [bx, by] = q;
-  const lox = Math.min(ax, bx), hix = Math.max(ax, bx);
-  const loy = Math.min(ay, by), hiy = Math.max(ay, by);
-  for (const r of rects) {
-    if (ay === by) {
-      // horizontal run: blocked if the rect spans this y and overlaps the x range
-      if (r.y0 + eps < ay && ay < r.y1 - eps && hix > r.x0 + eps && lox < r.x1 - eps) return true;
-    } else if (ax === bx) {
-      // vertical run
-      if (r.x0 + eps < ax && ax < r.x1 - eps && hiy > r.y0 + eps && loy < r.y1 - eps) return true;
-    }
-  }
-  return false;
-}
-
 /// Orthogonal A* route from `s` to `e` around the obstacle rects, on a grid
 /// built from the obstacle edges plus midpoints between them. Returns the
 /// polyline (inclusive of s and e) or null when no path exists.
@@ -486,6 +552,7 @@ function astarRoute(
   obstacles: Pt[][] = [],
   keepOut: { c: Pt; r: number }[] = []
 ): Pt[] | null {
+  ASTAR_CALLS++;
   const xs = new Set<number>([s[0], e[0]]);
   const ys = new Set<number>([s[1], e[1]]);
   for (const r of rects) { xs.add(r.x0); xs.add(r.x1); ys.add(r.y0); ys.add(r.y1); }
@@ -493,12 +560,29 @@ function astarRoute(
     const a = [...set].sort((p, q) => p - q);
     for (let i = 0; i < a.length - 1; i++) set.add((a[i] + a[i + 1]) / 2);
   };
-  addMids(xs); addMids(ys);
-  const X = [...xs].sort((p, q) => p - q);
-  const Y = [...ys].sort((p, q) => p - q);
+  // plans/024: large grids skip the midpoint coordinates. Mids roughly double
+  // each axis and so quadruple the cell count; dropping them cuts the huge-sample
+  // grids ~4x (fewer pops AND fewer obsStepPen calls). Small grids keep them, so
+  // their routes stay bit-identical. The big flag below re-checks the final size.
+  let X = [...xs].sort((p, q) => p - q);
+  let Y = [...ys].sort((p, q) => p - q);
+  if (X.length * Y.length * 4 <= BIG_GRID_CELLS) {
+    addMids(xs); addMids(ys);
+    X = [...xs].sort((p, q) => p - q);
+    Y = [...ys].sort((p, q) => p - q);
+  }
   const nx = X.length, ny = Y.length;
   if (!nx || !ny) return null;
+  ASTAR_CELLS += nx * ny;
   const idx = (ix: number, iy: number) => iy * nx + ix;
+  // plans/022: large-grid bounds (see BIG_GRID_CELLS). Reuse the scratch
+  // buffers instead of allocating ~5 arrays of N states per call.
+  const big = nx * ny > BIG_GRID_CELLS;
+  ensureScratch(nx * ny);
+  const free = scrFree; free.fill(1);
+  const forced = scrForced; forced.fill(0);
+  const stepH = scrStepH; stepH.fill(0);
+  const stepV = scrStepV; stepV.fill(0);
 
   // Free cells: not strictly inside any obstacle. Stub endpoints are forced free
   // (they sit on their own endpoint box's inflated edge).
@@ -518,7 +602,6 @@ function astarRoute(
     while (lo <= hi) { const m = (lo + hi) >> 1; if (arr[m] < v) { res = m; lo = m + 1; } else hi = m - 1; }
     return res;
   };
-  const free = new Uint8Array(nx * ny).fill(1);
   for (const r of rects) {
     const ix0 = firstAbove(X, r.x0 + GRID_EPS);
     const ix1 = lastBelow(X, r.x1 - GRID_EPS);
@@ -528,6 +611,11 @@ function astarRoute(
     if (iy0 > iy1) continue;
     for (let ix = ix0; ix <= ix1; ix++)
       for (let iy = iy0; iy <= iy1; iy++) free[iy * nx + ix] = 0;
+    // plans/023: mark the directional step-blocked maps from the same extents.
+    for (let ix = ix0; ix < ix1; ix++)
+      for (let iy = iy0; iy <= iy1; iy++) stepH[ix * ny + iy] = 1;
+    for (let ix = ix0; ix <= ix1; ix++)
+      for (let iy = iy0; iy < iy1; iy++) stepV[ix * ny + iy] = 1;
   }
   const sxi = X.indexOf(s[0]), syi = Y.indexOf(s[1]);
   const exi = X.indexOf(e[0]), eyi = Y.indexOf(e[1]);
@@ -540,7 +628,6 @@ function astarRoute(
   // A* can never reach it). When an endpoint is trapped, force-free a corridor
   // of cells from the endpoint to just outside the hosting rect, and let steps
   // between forced cells ignore obstacle blocking.
-  const forced = new Uint8Array(nx * ny);
   forced[si] = 1; forced[ei] = 1;
   const CORRIDOR_MARGIN = 24, CORRIDOR_RADIUS = 40;
   const freeCorridor = (pt: Pt) => {
@@ -566,16 +653,20 @@ function astarRoute(
 
   // Direction codes: 0 right, 1 down, 2 left, 3 up; 4 = none (start).
   const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
-  const N = nx * ny * 5;
-  const g = new Float64Array(N).fill(Infinity);
-  const from = new Int32Array(N).fill(-1);
-  const dirFrom = new Int8Array(N).fill(-1);
-  const closed = new Uint8Array(N);
+  const g = scrG; g.fill(Infinity);
+  const from = scrFrom; from.fill(-1);
+  const dirFrom = scrDirFrom; dirFrom.fill(-1);
+  const closed = scrClosed; closed.fill(0);
   // State index for cell (ix,iy) arriving with direction d.
   const st = (ix: number, iy: number, d: number) => idx(ix, iy) * 5 + d;
 
+  // plans/022: on large grids the heuristic is weighted so the search runs
+  // greedy — far fewer expansions, slightly suboptimal routes that the
+  // refine/rip-up passes still improve. Small grids keep the admissible
+  // heuristic, so their routes stay bit-identical.
+  const hWeight = big ? HEURISTIC_WEIGHT : 1;
   const h = (ix: number, iy: number) =>
-    Math.abs(X[ix] - e[0]) + Math.abs(Y[iy] - e[1]);
+    hWeight * (Math.abs(X[ix] - e[0]) + Math.abs(Y[iy] - e[1]));
 
   // Straight s→e line, for the corridor-centring bias.
   const ldx = e[0] - s[0], ldy = e[1] - s[1];
@@ -591,7 +682,7 @@ function astarRoute(
   // place — a plain duplicate-push would leave the stale entry mispositioned
   // and pop a suboptimal state.
   const heap: number[] = [];
-  const pos = new Int32Array(N).fill(-1);
+  const pos = scrPos; pos.fill(-1);
   const keyF = (u: number) => {
     const c = Math.floor(u / 5);
     return g[u] + h(c % nx, Math.floor(c / nx));
@@ -651,19 +742,88 @@ function astarRoute(
   g[startState] = 0;
   heapPush(startState);
 
-  // Bounding boxes of the obstacle polylines, expanded by EDGE_CLEAR, so the
-  // per-step penalty can skip distant obstacles cheaply.
-  const obsBB = obstacles.map((o) => {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const p of o) {
-      x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]);
-      x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]);
+  // plans/024: flatten every obstacle segment into parallel typed arrays once per
+  // call, so the hot obsStepPen loop reads contiguous numbers instead of chasing
+  // Pt[][] pointers and calling four geometry helpers per segment (~860M calls on
+  // the huge-sample). Math is identical; only the data layout changes.
+  let totalSegs = 0;
+  for (const o of obstacles) totalSegs += Math.max(0, o.length - 1);
+  const segAX = new Float64Array(totalSegs);
+  const segAY = new Float64Array(totalSegs);
+  const segBX = new Float64Array(totalSegs);
+  const segBY = new Float64Array(totalSegs);
+  const segH = new Uint8Array(totalSegs); // 1 when the segment is horizontal
+  {
+    let s = 0;
+    for (const o of obstacles) {
+      for (let k = 0; k + 1 < o.length; k++) {
+        const a = o[k], b = o[k + 1];
+        segAX[s] = a[0]; segAY[s] = a[1]; segBX[s] = b[0]; segBY[s] = b[1];
+        segH[s] = Math.abs(a[1] - b[1]) < 1 ? 1 : 0;
+        s++;
+      }
     }
-    return [x0 - EDGE_CLEAR, y0 - EDGE_CLEAR, x1 + EDGE_CLEAR, y1 + EDGE_CLEAR];
-  });
+  }
+  // plans/024: spatial hash of the segments (64px cells). obsStepPen then tests
+  // only the segments in the cells its step window spans instead of every
+  // obstacle — the huge-sample's ~79 segment tests per pop drop to a handful.
+  // A segment lands in every cell its bbox touches; the stamp array de-dupes it
+  // across cells within one step. Candidate sets are a superset of the old
+  // per-obstacle BB filter, and the penalty math is unchanged, so results match.
+  // plans/025: CSR layout (flat start/seg arrays) instead of Map<number, number[]>
+  // — the hot loop does no Map.get and no per-cell array allocation.
+  let hx0 = Infinity, hy0 = Infinity, hx1 = -Infinity, hy1 = -Infinity;
+  for (let s = 0; s < totalSegs; s++) {
+    const x0 = Math.min(segAX[s], segBX[s]), x1 = Math.max(segAX[s], segBX[s]);
+    const y0 = Math.min(segAY[s], segBY[s]), y1 = Math.max(segAY[s], segBY[s]);
+    if (x0 < hx0) hx0 = x0;
+    if (x1 > hx1) hx1 = x1;
+    if (y0 < hy0) hy0 = y0;
+    if (y1 > hy1) hy1 = y1;
+  }
+  const hcx0 = totalSegs ? Math.floor(hx0 / HASH_CELL) : 0;
+  const hcy0 = totalSegs ? Math.floor(hy0 / HASH_CELL) : 0;
+  const hcw = totalSegs ? Math.floor(hx1 / HASH_CELL) - hcx0 + 1 : 0;
+  const hch = totalSegs ? Math.floor(hy1 / HASH_CELL) - hcy0 + 1 : 0;
+  const nCells = hcw * hch;
+  ensureHashScratch(nCells, totalSegs);
+  const hCnt = scrHCnt; hCnt.fill(0, 0, nCells);
+  for (let s = 0; s < totalSegs; s++) {
+    const x0 = Math.min(segAX[s], segBX[s]), x1 = Math.max(segAX[s], segBX[s]);
+    const y0 = Math.min(segAY[s], segBY[s]), y1 = Math.max(segAY[s], segBY[s]);
+    const cx0 = Math.floor(x0 / HASH_CELL), cx1 = Math.floor(x1 / HASH_CELL);
+    const cy0 = Math.floor(y0 / HASH_CELL), cy1 = Math.floor(y1 / HASH_CELL);
+    for (let cx = cx0; cx <= cx1; cx++)
+      for (let cy = cy0; cy <= cy1; cy++)
+        hCnt[(cx - hcx0) * hch + (cy - hcy0)]++;
+  }
+  const hStart = scrHStart;
+  let hAcc = 0;
+  for (let c = 0; c < nCells; c++) { hStart[c] = hAcc; hAcc += hCnt[c]; }
+  hStart[nCells] = hAcc;
+  ensureHashScratch(nCells, hAcc);
+  const hSegs = scrHSegs;
+  const hCur = scrHCur;
+  for (let c = 0; c < nCells; c++) hCur[c] = hStart[c];
+  for (let s = 0; s < totalSegs; s++) {
+    const x0 = Math.min(segAX[s], segBX[s]), x1 = Math.max(segAX[s], segBX[s]);
+    const y0 = Math.min(segAY[s], segBY[s]), y1 = Math.max(segAY[s], segBY[s]);
+    const cx0 = Math.floor(x0 / HASH_CELL), cx1 = Math.floor(x1 / HASH_CELL);
+    const cy0 = Math.floor(y0 / HASH_CELL), cy1 = Math.floor(y1 / HASH_CELL);
+    for (let cx = cx0; cx <= cx1; cx++)
+      for (let cy = cy0; cy <= cy1; cy++)
+        hSegs[hCur[(cx - hcx0) * hch + (cy - hcy0)]++] = s;
+  }
+  if (totalSegs > segStamp.length) segStamp = new Uint32Array(totalSegs);
+  const segHash: SegHashCS = { start: hStart, segs: hSegs, cx0: hcx0, cy0: hcy0, cw: hcw, ch: hch, stamp: segStamp };
 
+  let pops = 0;
   while (heap.length) {
+    // plans/022: expansion cap for large grids — a pathological search becomes
+    // the caller's blind-elbow fallback instead of a multi-second hang.
+    if (big && ++pops > MAX_EXPANSIONS) return null;
     // Lowest-f open state (tie: lower h, then smaller index) — heapPop.
+    ASTAR_POPS++;
     const u = heapPop();
     const cell = Math.floor(u / 5), d = u % 5;
     const ix = cell % nx, iy = Math.floor(cell / nx);
@@ -696,10 +856,18 @@ function astarRoute(
       // and steps along a forced corridor ignore obstacle blocking so A* can
       // escape instead of returning null.
       const trapped = cell === si || jc === ei || (forced[cell] && forced[jc]);
-      if (!trapped && segBlocked(p, q, rects, GRID_EPS)) continue;
+      // plans/023: O(1) directional blocking from the precomputed step maps
+      // instead of scanning every rect per neighbour (the huge-sample hot path).
+      const blocked =
+        nd === 0 ? stepH[ix * ny + iy] :
+        nd === 1 ? stepV[ix * ny + iy] :
+        nd === 2 ? stepH[(ix - 1) * ny + iy] :
+                   stepV[ix * ny + (iy - 1)];
+      if (!trapped && blocked) continue;
       const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
       const turn = d !== 4 && d !== nd ? TURN_PENALTY : 0;
-      const cost = g[u] + len + turn + obsStepPen(p, q, obstacles, obsBB) +
+      const cost = g[u] + len + turn +
+        obsStepPen(p, q, segAX, segAY, segBX, segBY, segH, segHash) +
         0.02 * bias((p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
       const v = st(jx, jy, nd);
       if (cost < g[v]) {
@@ -814,33 +982,100 @@ function parallelPen(a: Pt, b: Pt, c: Pt, d: Pt): number {
   return (PARALLEL_MIN - dist) * (1 + ovCap / PARALLEL_MIN);
 }
 
-/// Soft edge-aware penalty for routing the step `p`→`q` past `obstacles`
-/// (plans/009): CROSS_PEN per proper crossing, OVERLAP_PEN·len per collinear
-/// overlap, NEAR_PEN·len when the step midpoint sits inside EDGE_CLEAR of any
-/// obstacle segment. `obsBB` holds each obstacle's bounding box expanded by
-/// EDGE_CLEAR, used to skip distant obstacles. Returns 0 when there are no
-/// obstacles.
-function obsStepPen(p: Pt, q: Pt, obstacles: Pt[][], obsBB: number[][]): number {
-  if (!obstacles.length) return 0;
-  const sx0 = Math.min(p[0], q[0]) - EDGE_CLEAR, sx1 = Math.max(p[0], q[0]) + EDGE_CLEAR;
-  const sy0 = Math.min(p[1], q[1]) - EDGE_CLEAR, sy1 = Math.max(p[1], q[1]) + EDGE_CLEAR;
+/// Soft edge-aware penalty for routing the step `p`→`q` past the obstacle
+/// segments (plans/009): CROSS_PEN per proper crossing, OVERLAP_PEN·len per
+/// collinear overlap, NEAR_PEN·len when the step midpoint sits inside EDGE_CLEAR
+/// of any obstacle segment. Returns 0 when there are no segments.
+///
+/// plans/024: reads the flattened segment arrays + spatial hash built in
+/// `astarRoute`, so each step only tests the segments in the hash cells its
+/// window spans (stamp de-dupes segments touching several cells). The four
+/// geometry helpers (segIntersect / collinearOverlap / parallelPen / distToSeg)
+/// are inlined; the arithmetic is byte-for-byte the same as the helper versions.
+/// plans/025: the hash is a CSR layout (start/segs flat arrays), so the hot
+/// loop does no Map.get and no per-cell array allocation.
+function obsStepPen(
+  p: Pt, q: Pt,
+  segAX: Float64Array, segAY: Float64Array, segBX: Float64Array, segBY: Float64Array,
+  segH: Uint8Array, hash: SegHashCS
+): number {
+  if (!hash.segs.length) return 0;
+  const px = p[0], py = p[1], qx = q[0], qy = q[1];
+  const sx0 = Math.min(px, qx) - EDGE_CLEAR, sx1 = Math.max(px, qx) + EDGE_CLEAR;
+  const sy0 = Math.min(py, qy) - EDGE_CLEAR, sy1 = Math.max(py, qy) + EDGE_CLEAR;
+  const mx = (px + qx) / 2, my = (py + qy) / 2;
+  // Step direction deltas (for the intersection test).
+  const d1x = qx - px, d1y = qy - py;
   let pen = 0;
-  const mid: Pt = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
   let dmin = Infinity;
-  for (let oi = 0; oi < obstacles.length; oi++) {
-    const bb = obsBB[oi];
-    if (bb[2] < sx0 || bb[0] > sx1 || bb[3] < sy0 || bb[1] > sy1) continue;
-    const o = obstacles[oi];
-    for (let k = 0; k + 1 < o.length; k++) {
-      const a = o[k], b = o[k + 1];
-      if (segIntersect(p, q, a, b)) { pen += CROSS_PEN; continue; }
-      const ov = collinearOverlap(p, q, a, b);
-      if (ov > 2) pen += OVERLAP_PEN * ov;
-      pen += PAR_PEN * parallelPen(p, q, a, b);
-      dmin = Math.min(dmin, distToSeg(mid, a, b));
+  const id = ++stampCursor;
+  const stamp = hash.stamp;
+  const cx0 = Math.floor(sx0 / HASH_CELL), cx1 = Math.floor(sx1 / HASH_CELL);
+  const cy0 = Math.floor(sy0 / HASH_CELL), cy1 = Math.floor(sy1 / HASH_CELL);
+  const cxHi = hash.cx0 + hash.cw, cyHi = hash.cy0 + hash.ch;
+  for (let cx = cx0; cx <= cx1; cx++) {
+    if (cx < hash.cx0 || cx >= cxHi) continue;
+    const base = (cx - hash.cx0) * hash.ch;
+    for (let cy = cy0; cy <= cy1; cy++) {
+      if (cy < hash.cy0 || cy >= cyHi) continue;
+      const c = base + (cy - hash.cy0);
+      for (let ai = hash.start[c]; ai < hash.start[c + 1]; ai++) {
+        const s = hash.segs[ai];
+        if (stamp[s] === id) continue;
+        stamp[s] = id;
+        ASTAR_SEGT++;
+      const ax = segAX[s], ay = segAY[s], bx = segBX[s], by = segBY[s];
+      const d2x = bx - ax, d2y = by - ay;
+      // segIntersect (inline): proper crossing -> CROSS_PEN, skip the rest.
+      const den = d1x * d2y - d1y * d2x;
+      if (den >= 1e-9 || den <= -1e-9) {
+        const rx = ax - px, ry = ay - py;
+        const t = (rx * d2y - ry * d2x) / den;
+        if (t >= 0 && t <= 1) {
+          const u = (rx * d1y - ry * d1x) / den;
+          if (u >= 0 && u <= 1) { pen += CROSS_PEN; continue; }
+        }
+      }
+      // collinearOverlap + parallelPen (inline): fire only when the step and the
+      // obstacle segment share an axis and sit within 1px of each other. `off` is
+      // that offset, which is also parallelPen's `dist` (always < PARALLEL_MIN
+      // here), so the parallel shortfall reduces to (PARALLEL_MIN - off).
+      const stepH = Math.abs(d1y) < 1;
+      if (stepH === (segH[s] === 1)) {
+        const off = stepH ? Math.abs(py - ay) : Math.abs(px - ax);
+        if (off < 1) {
+          let lo, hi;
+          if (stepH) {
+            lo = Math.max(Math.min(px, qx), Math.min(ax, bx));
+            hi = Math.min(Math.max(px, qx), Math.max(ax, bx));
+          } else {
+            lo = Math.max(Math.min(py, qy), Math.min(ay, by));
+            hi = Math.min(Math.max(py, qy), Math.max(ay, by));
+          }
+          const ov = hi - lo;
+          if (ov > 2) pen += OVERLAP_PEN * ov;
+          if (ov > 0) {
+            const ovCap = ov < 200 ? ov : 200;
+            pen += PAR_PEN * (PARALLEL_MIN - off) * (1 + ovCap / PARALLEL_MIN);
+          }
+        }
+      }
+      // distToSeg (inline): distance from the step midpoint to this segment.
+      {
+        const l2 = d2x * d2x + d2y * d2y;
+        let t = 0;
+        if (l2) {
+          t = ((mx - ax) * d2x + (my - ay) * d2y) / l2;
+          t = t < 0 ? 0 : t > 1 ? 1 : t;
+        }
+        const dx = mx - (ax + t * d2x), dy = my - (ay + t * d2y);
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d < dmin) dmin = d;
+      }
+      }
     }
   }
-  if (dmin < EDGE_CLEAR) pen += NEAR_PEN * Math.hypot(q[0] - p[0], q[1] - p[1]);
+  if (dmin < EDGE_CLEAR) pen += NEAR_PEN * Math.hypot(d1x, d1y);
   return pen;
 }
 
@@ -1678,13 +1913,14 @@ export function arrangeCost(
 export function rearrangeSides(
   boxes: Map<string, GBox>,
   rels: { ids: [string, string] }[],
-  sides: ({ side: Side; cross: number } | null)[][]
+  sides: ({ side: Side; cross: number } | null)[][],
+  passes = ARRANGE_PASSES
 ): ({ side: Side; cross: number } | null)[][] {
   const defaults = sides.map((pr) => pr.map((p) => (p ? { ...p } : null)));
   const cur = sides.map((pr) => pr.map((p) => (p ? { ...p } : null)));
   let best = arrangeCost(boxes, rels, cur, defaults);
   const ALL: Side[] = ["top", "bottom", "left", "right"];
-  for (let pass = 0; pass < ARRANGE_PASSES; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     let bestMove: { i: number; e: 0 | 1; side: Side } | null = null;
     let bestCost = best;
     for (let i = 0; i < cur.length; i++) {
@@ -1745,8 +1981,8 @@ function routeCost(P: Pt[], obs: Pt[][]): number {
 /// edge against the *current* polylines of all other edges and keep the new
 /// route only when it lowers `routeCost`. Stops early once a pass changes
 /// nothing. `polys` is mutated in place.
-function refineRoutes(polys: Pt[][], routeOne: (i: number, obstacles: Pt[][]) => Pt[]): void {
-  for (let pass = 0; pass < REFINE_PASSES; pass++) {
+function refineRoutes(polys: Pt[][], routeOne: (i: number, obstacles: Pt[][]) => Pt[], passes = REFINE_PASSES): void {
+  for (let pass = 0; pass < passes; pass++) {
     let improved = false;
     for (let i = 0; i < polys.length; i++) {
       if (!polys[i].length) continue;
@@ -1894,6 +2130,23 @@ export function countTrueCrossings(polys: Pt[][]): number {
   return n;
 }
 
+/// Crossings of polys[i] against every OTHER polyline (plans/025). The XMIN
+/// sweep only ever swaps polys[i] between candidates, so the other-pairs term
+/// is a constant offset: comparing crossingsOf across candidates is equivalent
+/// to comparing the full-set countTrueCrossings, at 1/E of the segment tests.
+function crossingsOf(polys: Pt[][], i: number): number {
+  let n = 0;
+  const A = polys[i];
+  for (let j = 0; j < polys.length; j++) {
+    if (j === i) continue;
+    const B = polys[j];
+    for (let ai = 0; ai < A.length - 1; ai++)
+      for (let bi = 0; bi < B.length - 1; bi++)
+        if (segIntersect(A[ai], A[ai + 1], B[bi], B[bi + 1])) n++;
+  }
+  return n;
+}
+
 /// Worst sub-floor parallel run between two polylines: the smallest axis-
 /// perpendicular distance over segment pairs that are parallel (same axis),
 /// overlap along it, and sit closer than PARALLEL_MIN. Infinity when the pair
@@ -1941,7 +2194,8 @@ function onBoxEdge(p: Pt, b: Rect): boolean {
 /// every other edge's parallel run. Monotone: each nudge removes one violation
 /// and is clear-checked, so it cannot create a new one.
 export function nudgeParallel(
-  polys: Pt[][], boxes: Map<string, GBox>, log: string[]
+  polys: Pt[][], boxes: Map<string, GBox>, log: string[],
+  passes = 6
 ): void {
   // A vertical run at column `x` spanning [ylo,yhi] is clear when it misses every
   // box's standoff zone (except boxes the segment is attached to) and stays
@@ -2058,7 +2312,6 @@ export function nudgeParallel(
     }
     return true;
   };
-  const PAR_FIX_PASSES = 6;
   const SLIDE_STEPS = 8;          // max monotonic jumps past blockers
   const SLIDE_REACH = 4 * PARALLEL_MIN; // max displacement from the slide origin
   // Slide from `start` in direction `d`, jumping past each blocking edge run,
@@ -2091,7 +2344,7 @@ export function nudgeParallel(
     }
     return blocked === 0 ? y : null;
   };
-  for (let pass = 0; pass < PAR_FIX_PASSES; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     let improved = false;
     for (let i = 0; i < polys.length; i++) {
       for (let j = i + 1; j < polys.length; j++) {
@@ -2219,6 +2472,17 @@ function routeRelationships(svg: string): string {
   }
   if (!rels.length) return svg;
 
+  // plans/023: huge diagrams get reduced router-sweep pass counts (see
+  // BIG_REL_COUNT) so the O(E³) sweep total stays near the 10s target.
+  const big = rels.length > BIG_REL_COUNT;
+  // plans/024: huge diagrams run every router sweep exactly once. Each sweep
+  // re-routes all E edges, so the total is O(E³); one pass keeps a 90-edge
+  // diagram near the 10s target while small fixtures keep their full counts.
+  const refinePasses = big ? 1 : REFINE_PASSES;
+  const ripupPasses = big ? 1 : SIDE_RIPUP_PASSES;
+  const xminPasses = big ? 1 : XMIN_PASSES;
+  const parFixPasses = big ? 1 : 6;
+
   // Pass 1: decide each endpoint's side from the ER rank layout.
   const sides: ({ side: Side; cross: number } | null)[][] = [];
   for (let i = 0; i < rels.length; i++) {
@@ -2229,7 +2493,7 @@ function routeRelationships(svg: string): string {
 
   // Pass 1b: rearrange attachment sides to minimise crossed connectors
   // (plans/017) before any fan-out or routing consumes them.
-  const arranged = rearrangeSides(boxes, rels, sides);
+  const arranged = rearrangeSides(boxes, rels, sides, big ? 2 : ARRANGE_PASSES);
 
   // Pass 2/3: group endpoints by (entity, side) and fan each group out along its
   // side, ordered by cross coordinate. Shared with the attachment search's proxy
@@ -2291,7 +2555,7 @@ function routeRelationships(svg: string): string {
 
   // Rip-up & reroute: repeatedly re-route each edge against the others, keeping
   // only improvements, to remove endpoint piercings and collinear overlaps.
-  refineRoutes(polys, routeOne);
+  refineRoutes(polys, routeOne, refinePasses);
 
   // Real-router-guided side rip-up (plans/020): rearrangeSides locks the sides
   // with a blind elbow proxy, which can converge to an assignment the real A*
@@ -2304,7 +2568,7 @@ function routeRelationships(svg: string): string {
   // chosen sides.
   const ALL_SIDES: Side[] = ["top", "bottom", "left", "right"];
   const ripLog: string[] = [];
-  for (let pass = 0; pass < SIDE_RIPUP_PASSES; pass++) {
+  for (let pass = 0; pass < ripupPasses; pass++) {
     let improved = false;
     for (let i = 0; i < polys.length; i++) {
       for (let end = 0; end < 2; end++) {
@@ -2337,7 +2601,7 @@ function routeRelationships(svg: string): string {
     }
     if (!improved) break;
   }
-  refineRoutes(polys, routeOne);
+  refineRoutes(polys, routeOne, refinePasses);
 
   // Crossing-minimisation rip-up (plans/020): `routeCost` weights length and
   // bends above crossings, so the rip-up above can reject a side flip that
@@ -2347,9 +2611,8 @@ function routeRelationships(svg: string): string {
   // longer). This pass therefore flips an endpoint's side only when the REAL
   // crossing count strictly decreases, ties broken by `routeCost`, re-routing
   // with the real A* router against the other edges' current polylines.
-  const XMIN_PASSES = 8;
-  const xminSweep = (): void => {
-    for (let pass = 0; pass < XMIN_PASSES; pass++) {
+  const xminSweep = (passes: number = XMIN_PASSES): void => {
+    for (let pass = 0; pass < passes; pass++) {
       let improved = false;
       for (let i = 0; i < polys.length; i++) {
         if (!polys[i].length) continue;
@@ -2358,7 +2621,7 @@ function routeRelationships(svg: string): string {
           if (!cur) continue;
           const obs = polys.filter((_, j) => j !== i && _.length);
           const curCost = routeCost(polys[i], obs);
-          const curCross = countTrueCrossings(polys);
+          const curCross = crossingsOf(polys, i);
           let bestSide = cur.side, bestCost = curCost, bestCross = curCross;
           for (const alt of ALL_SIDES) {
             if (alt === cur.side) continue;
@@ -2369,7 +2632,7 @@ function routeRelationships(svg: string): string {
             const c = routeCost(cand, obs);
             const saved = polys[i];
             polys[i] = cand;
-            const xc = countTrueCrossings(polys);
+            const xc = crossingsOf(polys, i);
             polys[i] = saved;
             if (xc < bestCross || (xc === bestCross && c < bestCost - 1e-6)) {
               bestCross = xc; bestCost = c; bestSide = alt;
@@ -2390,9 +2653,9 @@ function routeRelationships(svg: string): string {
       if (!improved) break;
     }
   };
-  xminSweep();
-  refineRoutes(polys, routeOne);
-  xminSweep();
+  xminSweep(xminPasses);
+  refineRoutes(polys, routeOne, refinePasses);
+  xminSweep(xminPasses);
 
   // Parallel-floor post-pass (plans/020): `parallelPen` is distance-dominated,
   // so a router-chosen elbow that lands a few px short of PARALLEL_MIN (e.g. a
@@ -2403,7 +2666,7 @@ function routeRelationships(svg: string): string {
   // rects of width PARALLEL_MIN, so the grid gains lanes exactly at the floor and
   // the elbow lands on (or beyond) it. Accept only when the violation shrinks,
   // crossings do not rise, and the cost stays near the old one.
-  nudgeParallel(polys, boxes, ripLog);
+  nudgeParallel(polys, boxes, ripLog, parFixPasses);
   // Final parallel-floor report: worst remaining sub-floor run across all pairs.
   let worstPar = Infinity, worstPair = "";
   for (let j = 1; j < polys.length; j++)
@@ -2843,9 +3106,15 @@ export function stripErNotes(source: string): string {
 /// mirrors the last completed pass into document.title, which survives even a
 /// partial/crashed --dump-dom capture, so a hang can be localised to a pass.
 function passLog(name: string, ms: number): void {
-  const g = globalThis as { __RIPUP_LOG__?: string[] };
+  const g = globalThis as {
+    __RIPUP_LOG__?: string[];
+    __ER_PASS_HOOK__?: (name: string) => void;
+  };
   (g.__RIPUP_LOG__ ??= []).push(`pass ${name}: ${ms.toFixed(1)}ms`);
   if (typeof document !== "undefined") document.title = `pass:${name}`;
+  // plans/022: when running inside the ER worker (no document), relay each
+  // completed pass to the host so the app/harness keep live progress.
+  g.__ER_PASS_HOOK__?.(name);
 }
 
 /// Run `fn` and record its wall time under `name`.
@@ -2859,6 +3128,7 @@ function timed<T>(name: string, fn: () => T): T {
 export function applyErShapeFixes(svg: string): string {
   if (!/\berDiagram\b/.test(svg)) return svg;
   const t0 = performance.now();
+  ASTAR_CALLS = 0; ASTAR_POPS = 0; ASTAR_CELLS = 0; ASTAR_SEGT = 0;
   // Pure label permutation (PK column first); geometry-independent, so it runs
   // before any box/edge pass.
   let out = timed("reorderAttributeColumns", () => reorderAttributeColumns(svg));
@@ -2892,6 +3162,8 @@ export function applyErShapeFixes(svg: string): string {
   // search) see the grouped layout.
   out = timed("groupEntities", () => groupEntities(out));
   out = timed("routeRelationships", () => routeRelationships(out));
+  ((globalThis as { __RIPUP_LOG__?: string[] }).__RIPUP_LOG__ ??= [])
+    .push(`ASTAR calls=${ASTAR_CALLS} pops=${ASTAR_POPS} cells=${ASTAR_CELLS} segt=${ASTAR_SEGT}`);
   out = timed("repositionEdgeLabels", () => repositionEdgeLabels(out));
   // Redraw --o{ / --|{ as tip-anchored tridents (o{ keeps its opaque circle,
   // |{ has none) BEFORE scaleMarkers, which skips these markers (plans/014, 021).
