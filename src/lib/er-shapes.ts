@@ -1866,14 +1866,16 @@ export function nudgeParallel(
   // A vertical run at column `x` spanning [ylo,yhi] is clear when it misses every
   // box's standoff zone (except boxes the segment is attached to) and stays
   // PARALLEL_MIN away from every other edge's vertical run over an overlapping
-  // y-range. rowClear is the horizontal twin.
-  const colClear = (x: number, ylo: number, yhi: number, self: number, segA: Pt, segB: Pt): boolean => {
+  // y-range. rowBlock is the horizontal twin. Both return 0 when clear, 1 when a
+  // non-attached box blocks the lane, 2 when another edge's parallel run blocks
+  // it — the slide loop below jumps past case 2 only; case 1 rejects the nudge.
+  const colBlock = (x: number, ylo: number, yhi: number, self: number, segA: Pt, segB: Pt): 0 | 1 | 2 => {
     for (const [key, b] of boxes) {
       const r = inflate(b, STANDOFF);
       if (x > r.x0 && x < r.x1 && yhi > r.y0 && ylo < r.y1) {
         if (onBoxEdge(segA, b) || onBoxEdge(segB, b)) continue; // own attached box
         log.push(`PARFIX COLBLOCK box ${key} x${x.toFixed(1)}`);
-        return false;
+        return 1;
       }
     }
     for (let t = 0; t < polys.length; t++) {
@@ -1883,17 +1885,17 @@ export function nudgeParallel(
         const p = P[k], q = P[k + 1];
         if (p[0] !== q[0]) continue;
         if (Math.abs(p[0] - x) < PARALLEL_MIN - 1e-6 &&
-            Math.min(p[1], q[1]) < yhi && Math.max(p[1], q[1]) > ylo) { log.push(`PARFIX COLBLOCK edge${t} x${p[0].toFixed(1)} vs ${x.toFixed(1)}`); return false; }
+            Math.min(p[1], q[1]) < yhi && Math.max(p[1], q[1]) > ylo) { log.push(`PARFIX COLBLOCK edge${t} x${p[0].toFixed(1)} vs ${x.toFixed(1)}`); return 2; }
       }
     }
-    return true;
+    return 0;
   };
-  const rowClear = (y: number, xlo: number, xhi: number, self: number, segA: Pt, segB: Pt): boolean => {
+  const rowBlock = (y: number, xlo: number, xhi: number, self: number, segA: Pt, segB: Pt): 0 | 1 | 2 => {
     for (const [, b] of boxes) {
       const r = inflate(b, STANDOFF);
       if (y > r.y0 && y < r.y1 && xhi > r.x0 && xlo < r.x1) {
         if (onBoxEdge(segA, b) || onBoxEdge(segB, b)) continue;
-        return false;
+        return 1;
       }
     }
     for (let t = 0; t < polys.length; t++) {
@@ -1903,12 +1905,112 @@ export function nudgeParallel(
         const p = P[k], q = P[k + 1];
         if (p[1] !== q[1]) continue;
         if (Math.abs(p[1] - y) < PARALLEL_MIN - 1e-6 &&
-            Math.min(p[0], q[0]) < xhi && Math.max(p[0], q[0]) > xlo) return false;
+            Math.min(p[0], q[0]) < xhi && Math.max(p[0], q[0]) > xlo) return 2;
+      }
+    }
+    return 0;
+  };
+  // Nearest other edge's vertical run lying strictly in direction `dir` from x
+  // and overlapping [ylo,yhi] — the blocker the slide jumps past. null if none.
+  const nearestEdgeVertical = (x: number, ylo: number, yhi: number, self: number, dir: number): number | null => {
+    let best: number | null = null;
+    for (let t = 0; t < polys.length; t++) {
+      if (t === self) continue;
+      const P = polys[t];
+      for (let k = 0; k + 1 < P.length; k++) {
+        const p = P[k], q = P[k + 1];
+        if (p[0] !== q[0]) continue;
+        if (Math.min(p[1], q[1]) >= yhi || Math.max(p[1], q[1]) <= ylo) continue;
+        const vx = p[0];
+        const ahead = dir === 1 ? vx > x + 1e-6 : vx < x - 1e-6;
+        if (!ahead) continue;
+        if (best === null || (dir === 1 ? vx < best : vx > best)) best = vx;
+      }
+    }
+    return best;
+  };
+  // Horizontal twin of nearestEdgeVertical.
+  const nearestEdgeHorizontal = (y: number, xlo: number, xhi: number, self: number, dir: number): number | null => {
+    let best: number | null = null;
+    for (let t = 0; t < polys.length; t++) {
+      if (t === self) continue;
+      const P = polys[t];
+      for (let k = 0; k + 1 < P.length; k++) {
+        const p = P[k], q = P[k + 1];
+        if (p[1] !== q[1]) continue;
+        if (Math.min(p[0], q[0]) >= xhi || Math.max(p[0], q[0]) <= xlo) continue;
+        const hy = p[1];
+        const ahead = dir === 1 ? hy > y + 1e-6 : hy < y - 1e-6;
+        if (!ahead) continue;
+        if (best === null || (dir === 1 ? hy < best : hy > best)) best = hy;
+      }
+    }
+    return best;
+  };
+  // Full parallel-clearance check for one edge: no segment of `e` may run
+  // within PARALLEL_MIN of any other edge's segment over an overlapping span.
+  // Used to gate a partner move, which drags adjacent horizontal runs along
+  // with a vertical nudge (colBlock only validates the moved lane itself).
+  const edgeParClear = (e: number): boolean => {
+    const P = polys[e];
+    for (let k = 0; k + 1 < P.length; k++) {
+      const p = P[k], q = P[k + 1];
+      for (let t = 0; t < polys.length; t++) {
+        if (t === e) continue;
+        const Q = polys[t];
+        for (let m = 0; m + 1 < Q.length; m++) {
+          const r = Q[m], s = Q[m + 1];
+          if (p[0] === q[0] && r[0] === s[0]) {
+            // vertical vs vertical: overlap along y, orientation-normalised
+            const lo = Math.min(p[1], q[1]), hi = Math.max(p[1], q[1]);
+            const lo2 = Math.min(r[1], s[1]), hi2 = Math.max(r[1], s[1]);
+            if (Math.min(hi, hi2) - Math.max(lo, lo2) > 0 &&
+                Math.abs(p[0] - r[0]) < PARALLEL_MIN - 1e-6) return false;
+          } else if (p[1] === q[1] && r[1] === s[1]) {
+            // horizontal vs horizontal: overlap along x, orientation-normalised
+            const lo = Math.min(p[0], q[0]), hi = Math.max(p[0], q[0]);
+            const lo2 = Math.min(r[0], s[0]), hi2 = Math.max(r[0], s[0]);
+            if (Math.min(hi, hi2) - Math.max(lo, lo2) > 0 &&
+                Math.abs(p[1] - r[1]) < PARALLEL_MIN - 1e-6) return false;
+          }
+        }
       }
     }
     return true;
   };
   const PAR_FIX_PASSES = 6;
+  const SLIDE_STEPS = 8;          // max monotonic jumps past blockers
+  const SLIDE_REACH = 4 * PARALLEL_MIN; // max displacement from the slide origin
+  // Slide from `start` in direction `d`, jumping past each blocking edge run,
+  // until the lane is clear. Returns the landed coordinate, or null when a
+  // non-attached box blocks it (colBlock/rowBlock 1) or the slide is exhausted.
+  // Only edge runs (code 2) are jumped; boxes are hard and reject.
+  const slideCol = (start: number, ylo: number, yhi: number, self: number, segA: Pt, segB: Pt, d: number): number | null => {
+    let x = start;
+    let blocked = colBlock(x, ylo, yhi, self, segA, segB);
+    let steps = 0;
+    while (blocked === 2 && steps < SLIDE_STEPS && Math.abs(x - start) <= SLIDE_REACH) {
+      const blk = nearestEdgeVertical(x, ylo, yhi, self, d);
+      if (blk === null) break;
+      x = blk + d * PARALLEL_MIN;
+      blocked = colBlock(x, ylo, yhi, self, segA, segB);
+      steps++;
+    }
+    return blocked === 0 ? x : null;
+  };
+  const slideRow = (start: number, xlo: number, xhi: number, self: number, segA: Pt, segB: Pt, d: number): number | null => {
+    let y = start;
+    let blocked = rowBlock(y, xlo, xhi, self, segA, segB);
+    let steps = 0;
+    while (blocked === 2 && steps < SLIDE_STEPS && Math.abs(y - start) <= SLIDE_REACH) {
+      const blk = nearestEdgeHorizontal(y, xlo, xhi, self, d);
+      if (blk === null) break;
+      y = blk + d * PARALLEL_MIN;
+      blocked = rowBlock(y, xlo, xhi, self, segA, segB);
+      steps++;
+    }
+    return blocked === 0 ? y : null;
+  };
   for (let pass = 0; pass < PAR_FIX_PASSES; pass++) {
     let improved = false;
     for (let i = 0; i < polys.length; i++) {
@@ -1923,26 +2025,65 @@ export function nudgeParallel(
               const ov = Math.min(b[1], d[1]) - Math.max(a[1], c[1]);
               if (ov <= 0 || dist >= PARALLEL_MIN - 1e-6) continue;
               const dir = a[0] >= c[0] ? 1 : -1;
-              const newx = a[0] + dir * (PARALLEL_MIN - dist + 0.01);
+              const seed = a[0] + dir * (PARALLEL_MIN - dist + 0.01);
               const ylo = Math.min(a[1], b[1]), yhi = Math.max(a[1], b[1]);
               const oldx = a[0];
-              if (colClear(newx, ylo, yhi, i, a, b)) {
-                polys[i][ai][0] = newx; polys[i][ai + 1][0] = newx;
-                log.push(`PARFIX NUDGE p${pass} i${i} seg${ai} x ${oldx.toFixed(2)}->${newx.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
+              // Seed nudge in `dir`; when another edge's parallel run traps the
+              // lane, slide monotonically past it. If that direction is capped
+              // by a box, retry from the current position in the mirror
+              // direction (which also increases the partner distance).
+              let x = slideCol(seed, ylo, yhi, i, a, b, dir);
+              if (x === null) x = slideCol(a[0], ylo, yhi, i, a, b, -dir);
+              if (x !== null) {
+                polys[i][ai][0] = x; polys[i][ai + 1][0] = x;
+                log.push(`PARFIX ${x === seed ? "NUDGE" : "SLIDE"} p${pass} i${i} seg${ai} x ${oldx.toFixed(2)}->${x.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
                 improved = true;
+              } else {
+                // Both directions from i are capped (box or reach); move the
+                // partner j's segment instead — the pair is symmetric, so a
+                // clear lane on j's side resolves the same violation.
+                const yloj = Math.min(c[1], d[1]), yhiJ = Math.max(c[1], d[1]);
+                const dirj = c[0] >= a[0] ? 1 : -1;
+                const seedj = c[0] + dirj * (PARALLEL_MIN - dist + 0.01);
+                let xj = slideCol(seedj, yloj, yhiJ, j, c, d, dirj);
+                if (xj === null) xj = slideCol(c[0], yloj, yhiJ, j, c, d, -dirj);
+                if (xj !== null) {
+                  const oldcj = c[0], oldcj2 = d[0];
+                  polys[j][bi][0] = xj; polys[j][bi + 1][0] = xj;
+                  if (edgeParClear(j)) {
+                    log.push(`PARFIX ${xj === seedj ? "NUDGE" : "SLIDE"}-J p${pass} j${j} seg${bi} x ${oldcj.toFixed(2)}->${xj.toFixed(2)} (was ${dist.toFixed(2)} from i${i})`);
+                    improved = true;
+                  } else { polys[j][bi][0] = oldcj; polys[j][bi + 1][0] = oldcj2; }
+                }
               }
             } else if (a[1] === b[1] && c[1] === d[1]) {
               const dist = Math.abs(a[1] - c[1]);
               const ov = Math.min(b[0], d[0]) - Math.max(a[0], c[0]);
               if (ov <= 0 || dist >= PARALLEL_MIN - 1e-6) continue;
               const dir = a[1] >= c[1] ? 1 : -1;
-              const newy = a[1] + dir * (PARALLEL_MIN - dist + 0.01);
+              const seed = a[1] + dir * (PARALLEL_MIN - dist + 0.01);
               const xlo = Math.min(a[0], b[0]), xhi = Math.max(a[0], b[0]);
               const oldy = a[1];
-              if (rowClear(newy, xlo, xhi, i, a, b)) {
-                polys[i][ai][1] = newy; polys[i][ai + 1][1] = newy;
-                log.push(`PARFIX NUDGE p${pass} i${i} seg${ai} y ${oldy.toFixed(2)}->${newy.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
+              let y = slideRow(seed, xlo, xhi, i, a, b, dir);
+              if (y === null) y = slideRow(a[1], xlo, xhi, i, a, b, -dir);
+              if (y !== null) {
+                polys[i][ai][1] = y; polys[i][ai + 1][1] = y;
+                log.push(`PARFIX ${y === seed ? "NUDGE" : "SLIDE"} p${pass} i${i} seg${ai} y ${oldy.toFixed(2)}->${y.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
                 improved = true;
+              } else {
+                const xloj = Math.min(c[0], d[0]), xhiJ = Math.max(c[0], d[0]);
+                const dirj = c[1] >= a[1] ? 1 : -1;
+                const seedj = c[1] + dirj * (PARALLEL_MIN - dist + 0.01);
+                let yj = slideRow(seedj, xloj, xhiJ, j, c, d, dirj);
+                if (yj === null) yj = slideRow(c[1], xloj, xhiJ, j, c, d, -dirj);
+                if (yj !== null) {
+                  const oldcj = c[1], oldcj2 = d[1];
+                  polys[j][bi][1] = yj; polys[j][bi + 1][1] = yj;
+                  if (edgeParClear(j)) {
+                    log.push(`PARFIX ${yj === seedj ? "NUDGE" : "SLIDE"}-J p${pass} j${j} seg${bi} y ${oldcj.toFixed(2)}->${yj.toFixed(2)} (was ${dist.toFixed(2)} from i${i})`);
+                    improved = true;
+                  } else { polys[j][bi][1] = oldcj; polys[j][bi + 1][1] = oldcj2; }
+                }
               }
             }
           }

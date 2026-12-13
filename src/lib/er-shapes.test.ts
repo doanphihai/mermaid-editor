@@ -985,4 +985,27 @@ describe("plans/020 attachment alignment + parallel floor", () => {
     expect(polys[0][1][0]).toBeCloseTo(1960, 6);
     expect(log.some((l) => l.includes("COLBLOCK box blocker"))).toBe(true);
   });
+
+  it("nudgeParallel slides past a trapped corridor of parallel runs", () => {
+    // Mirrors the post-font `_11` trap: edge 0's vertical sits 29px from edge 1
+    // but only 46px from edge 2, so the "just past the floor" seed lane (x=1839)
+    // is blocked by edge 2. The nudge must slide monotonically past edge 2 to
+    // x = 1854 + PARALLEL_MIN, clearing both partners.
+    const polys: Pt[][] = [
+      [[1808, 2289], [1808, 3285]],   // edge 0, the nudged run
+      [[1779, 2289], [1779, 3285]],   // edge 1, 29px left  (sub-floor partner)
+      [[1854, 2253], [1854, 3704]],   // edge 2, 46px right (corridor blocker)
+    ];
+    const log: string[] = [];
+    nudgeParallel(polys, new Map(), log);
+    // Slid past edge 2 to exactly PARALLEL_MIN away from it.
+    expect(polys[0][0][0]).toBeCloseTo(1914, 3);
+    expect(polys[0][1][0]).toBeCloseTo(1914, 3);
+    // Both partners untouched, and the run now clears the floor against both.
+    expect(polys[1][0][0]).toBeCloseTo(1779, 6);
+    expect(polys[2][0][0]).toBeCloseTo(1854, 6);
+    expect(Math.abs(polys[0][0][0] - polys[1][0][0])).toBeGreaterThanOrEqual(60);
+    expect(Math.abs(polys[0][0][0] - polys[2][0][0])).toBeGreaterThanOrEqual(60);
+    expect(log.some((l) => l.startsWith("PARFIX SLIDE"))).toBe(true);
+  });
 });

@@ -6,7 +6,13 @@ import { renderMermaid } from "../src/lib/mermaid";
 import src from "../notes/big-er.mermaid";
 
 const el = document.getElementById("out") as HTMLElement;
-renderMermaid(src, el)
+// Wait for the web font (linked in elk-full-page.html) so mermaid's text
+// measurement matches the live app, which has the font loaded at startup.
+Promise.all([
+  document.fonts.load('14px "JetBrains Mono"'),
+  document.fonts.load('500 14px "JetBrains Mono"'),
+  document.fonts.load('700 14px "JetBrains Mono"'),
+]).catch(() => undefined).then(() => renderMermaid(src, el))
   .then((err) => {
     const log = (globalThis as { __RIPUP_LOG__?: string[] }).__RIPUP_LOG__ || [];
     const pre = document.createElement("pre");

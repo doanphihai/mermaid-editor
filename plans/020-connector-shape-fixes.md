@@ -129,3 +129,80 @@ connectors.
 Experiments run and rejected during the work: `PAR_PEN` 12 → 20 (crossings
 2 → 3, par unchanged); grid-lane option C (crossings 2 → 5); `parFixSweep`
 hard-rect re-route (crossings 2 → 5, cost +1670). All reverted.
+
+## Addendum — JetBrains Mono in the harness + parallel-floor slide/partner-fallback
+
+### Font change (extends plan 013 to the headless harness)
+
+The app renders text in JetBrains Mono (`src/main.tsx` loads
+`@fontsource/jetbrains-mono/{400,500,700}.css`; `er-theme.ts` / `mermaid.ts`
+set `fontFamily`). The harness now loads the same fonts: three `<link>` tags in
+`tools/elk-full-page.html` and an explicit `document.fonts.load('14px "JetBrains
+Mono"')` await in `tools/elk-full-page.ts` — the font loads lazily with
+`font-display: swap`, so `fonts.ready` alone rendered with fallback metrics
+(a `font-check.html` probe reports `check:false` with only `fonts.ready`,
+`check:true` after the explicit load).
+
+Real font metrics changed the layout and exposed a regression: crossings 2 → 3
+and par 0 → 2. Root cause: `_11`'s vertical (x=1808.297) is trapped in a
+corridor between `_12` (x=1779.219) and `_15` (x=1854.971), with `_5`
+(x=1930.724) and the inflated `deliverable` / `pp_chunk_view` walls around it.
+
+### `nudgeParallel`: slide + mirror + partner fallback, gated by `edgeParClear`
+
+The plain segment nudge could not escape the corridor (both slide directions
+were box-capped). `nudgeParallel` gained, in order:
+
+- **Slide** — on `blocked === 2` (another edge's parallel run directly ahead),
+  slide monotonically `x = blk + dir*PARALLEL_MIN` up to `SLIDE_STEPS = 8`
+  jumps / `SLIDE_REACH = 4*PARALLEL_MIN`.
+- **Mirror fallback** — if the `dir` slide is box-capped, retry from the
+  segment's current position in `-dir`.
+- **Partner fallback** — when both slides of edge `i` fail, slide the partner
+  edge `j`'s violating segment instead (`colBlock`/`rowBlock` already exclude
+  `self` and skip attached-box zones).
+- **Gate `edgeParClear(j)`** — a vertical nudge drags the adjacent horizontal
+  runs along with it, which `colBlock` does not validate. A partner move is
+  accepted only if the moved edge stays PARALLEL_MIN-clear of every other edge
+  over overlapping spans (orientation-normalised on both axes); otherwise the
+  move is reverted. This prevented a 0.00 px collinear overlap (`_3`×`_12`) the
+  ungated `_12` move introduced. (The revert had to capture the original
+  coordinate first: `c`/`d` are references into `polys[j]`, so assigning
+  `polys[j][bi][0] = xj` mutates `c[0]` before the revert reads it.)
+
+### Result (post-font, gated)
+
+- `_15` partner-moved x=1854.97 → 1868.31 (60.01 px from `_11`, clear of `_5`
+  and the boxes) — **kept**.
+- `_12` partner-move **reverted** by the gate (it would drag `_3`'s horizontal
+  into a 0.00 px overlap).
+- par-scan: **1 violation** (`_11`×`_12` 29.08 px, 10 px overlap). The corridor
+  is locked: moving `_11` right to clear `_12` lands 29.09 px from `_15`;
+  moving `_12` left to clear `_11` lands 44.8 px from `_3`. No single-segment
+  move reaches the floor without creating a new sub-floor pair —
+  **corridor-infeasible** for segment nudges; reaching 0 would need cascading
+  box/route changes.
+- cross-count: **3** (all hop-arced): `_5`×`_11`, `_11`×`_15`, and the new
+  `_10`×`_18` (observable_site→plume_site vertical x=379.148 bridged by a hop
+  arc on `_18`'s horizontal at y=3673.75). All three are designed bridges, not
+  raw overlaps, and below the Miro reference's 9.
+- Suite: **113 tests / 9 files** green; `tsc --noEmit`, `vite build` clean.
+
+### `_10`×`_18` crossing — side-flip local optimum (experiment, rejected)
+
+The post-font `_10`×`_18` crossing is the only one not present pre-font, so it
+was worth one more attempt. Hypothesis: flip `_18`'s e0 (plume side) from
+`bottom` to `left` so its final horizontal enters `deliverable_plume` at
+y≈3895, below `_10`'s vertical end (y=3822.875), removing the crossing.
+
+Tested by forcing `arranged[18][0].side = "left"` before fan-out and
+re-rendering. Result: crossings **3 → 4**. The `_10`×`_18` crossing is indeed
+removed, but the left-exit route sweeps across `_13`'s corridor and introduces
+a new `_7`×`_13` crossing (flight_chunk→chunk_site × observable_site→
+deliverable); par unchanged at 1. Net regression, so the flip is rejected.
+
+This matches the XMIN sweep's own verdict: it already tried all four sides for
+both `_10` (i10 flipped bottom→left, top→right, right→top across passes) and
+`_18`, and accepted none that reduced the count below 3. The 3-crossing state
+is a genuine side-flip local optimum; the `_10`×`_18` hop bridge is the
+cheapest of the three and is kept.

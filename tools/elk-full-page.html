@@ -1,6 +1,13 @@
 <!doctype html>
 <html>
-  <head><meta charset="utf-8" /></head>
+  <head>
+    <meta charset="utf-8" />
+    <!-- Same font stack as the app (src/main.tsx) so headless geometry matches
+         the live render; without it the monospace fallback shifts text widths. -->
+    <link rel="stylesheet" href="../node_modules/@fontsource/jetbrains-mono/400.css" />
+    <link rel="stylesheet" href="../node_modules/@fontsource/jetbrains-mono/500.css" />
+    <link rel="stylesheet" href="../node_modules/@fontsource/jetbrains-mono/700.css" />
+  </head>
   <body>
     <div id="out"></div>
     <script src="elk-full-page.js"></script>
