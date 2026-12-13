@@ -294,6 +294,20 @@ const REFINE_PASSES = 6;
 /// cannot shuffle every connector onto a different edge for no gain.
 const SIDE_FLIP_PEN = 40;
 
+/// Per-rank-step penalty for the TARGET endpoint's side preference (plans/027).
+/// A left→right link prefers the target's sides top, left, right, bottom; a
+/// right→left link prefers top, right, left, bottom. The facing side beats the
+/// far side and bottom, so the search stops parking a connector on the side that
+/// faces away from its source. Weighted below CROSS_PEN (300) so a single
+/// crossing removal still beats a one-step downgrade, and above the length/turn
+/// terms so the preference is never ignored for a few px of detour. The value is
+/// sized so a two-rank-step downgrade (e.g. top→right, the huge-sample
+/// Person_BusinessEntity→Person_Person case) only wins when it saves more than
+/// 2·PEN of route cost; a smaller win keeps the target on its more preferred
+/// side. Crossings stay P0 because `xminSweep` still flips on a strict crossing
+/// decrease regardless of this term.
+const SIDE_PREF_PEN = 200;
+
 /// Cap on coordinate-descent passes in `rearrangeSides` (plans/017). Each pass
 /// tries every endpoint on every side and keeps the single best improving move;
 /// the loop already breaks once a pass changes nothing, so this is only a safety
@@ -458,6 +472,23 @@ function attachSide(box: GBox, other: GBox): { side: Side; cross: number } {
   return box.cy < other.cy
     ? { side: "bottom", cross: other.cx }
     : { side: "top", cross: other.cx };
+}
+
+/// Preferred TARGET-side order for a link of the given direction (plans/027).
+/// A left→right link (source centre left of target centre) prefers top, left,
+/// right, bottom; a right→left link prefers top, right, left, bottom. The facing
+/// side (left for left→right, right for right→left) beats the far side and
+/// bottom; top is always the most preferred.
+export function targetSideOrder(fromLeft: boolean): Side[] {
+  return fromLeft
+    ? ["top", "left", "right", "bottom"]
+    : ["top", "right", "left", "bottom"];
+}
+
+/// 0-based rank of `side` in the target preference order for a link of the given
+/// direction (0 = most preferred). Used as a soft penalty in the side searches.
+export function targetSideRank(side: Side, fromLeft: boolean): number {
+  return targetSideOrder(fromLeft).indexOf(side);
 }
 
 /// Point on `box`'s `side` edge at distance `off` from that edge's start
@@ -1901,6 +1932,14 @@ export function arrangeCost(
       if (s && d && s.side !== d.side) cost += SIDE_FLIP_PEN;
     }
   }
+  // NOTE: the target-side preference (plans/027) is deliberately NOT applied here.
+  // arrangeCost drives the blind-proxy `rearrangeSides`, which is already known to
+  // pick unreliable sides; folding the preference in makes it chase a side the real
+  // router later rejects, cascading detours into unrelated edges (confirmed on the
+  // CROSS_SVG fixture: the preference flips one target to top, its proxy arcs over
+  // the neighbour, and rearrangeSides flips the neighbour off its straight route).
+  // The preference is applied where real geometry is available — the side rip-up
+  // and the xmin tie-break — where a flip is only kept if the real router agrees.
   return cost;
 }
 
@@ -1948,7 +1987,10 @@ export function rearrangeSides(
 /// END_ON_PEN per obstacle endpoint pierced (an obstacle endpoint within 2px of
 /// one of our segments) + OVERLAP_PEN per px of collinear overlap. Lower is
 /// better; used to accept or reject a rip-up & reroute candidate.
-function routeCost(P: Pt[], obs: Pt[][]): number {
+/// Cost components of `routeCost`, for debugging/analysis.
+function routeCostParts(P: Pt[], obs: Pt[][]): {
+  len: number; bends: number; cross: number; endOn: number; overlap: number; par: number;
+} {
   let len = 0, bends = 0, cross = 0, endOn = 0, overlap = 0, par = 0;
   for (let k = 0; k + 1 < P.length; k++) {
     const a = P[k], b = P[k + 1];
@@ -1973,8 +2015,13 @@ function routeCost(P: Pt[], obs: Pt[][]): number {
       }
     }
   }
-  return len + TURN_PENALTY * bends + CROSS_PEN * cross +
-    END_ON_PEN * endOn + OVERLAP_PEN * overlap + PAR_PEN * par;
+  return { len, bends, cross, endOn, overlap, par };
+}
+
+function routeCost(P: Pt[], obs: Pt[][]): number {
+  const p = routeCostParts(P, obs);
+  return p.len + TURN_PENALTY * p.bends + CROSS_PEN * p.cross +
+    END_ON_PEN * p.endOn + OVERLAP_PEN * p.overlap + PAR_PEN * p.par;
 }
 
 /// Rip-up & reroute (plans/009): for up to REFINE_PASSES passes, re-route every
@@ -2160,11 +2207,16 @@ export function worstParallelGap(A: Pt[], B: Pt[]): number {
       if (av !== bv) continue;
       if (av) {
         const dist = Math.abs(a[0] - c[0]);
-        const ov = Math.min(b[1], d[1]) - Math.max(a[1], c[1]);
+        // Overlap along y is orientation-agnostic: use each segment's true span
+        // so a right-to-left / bottom-to-top run is not skipped (a collinear
+        // pair stored back-to-front would otherwise compute a negative overlap
+        // and the report would miss it — plans/027, same formula as the fixed
+        // nudgeParallel branches).
+        const ov = Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1])) - Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1]));
         if (ov > 0 && dist < PARALLEL_MIN - 1e-6) worst = Math.min(worst, dist);
       } else {
         const dist = Math.abs(a[1] - c[1]);
-        const ov = Math.min(b[0], d[0]) - Math.max(a[0], c[0]);
+        const ov = Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0])) - Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0]));
         if (ov > 0 && dist < PARALLEL_MIN - 1e-6) worst = Math.min(worst, dist);
       }
     }
@@ -2355,7 +2407,11 @@ export function nudgeParallel(
             const c = polys[j][bi], d = polys[j][bi + 1];
             if (a[0] === b[0] && c[0] === d[0]) {
               const dist = Math.abs(a[0] - c[0]);
-              const ov = Math.min(b[1], d[1]) - Math.max(a[1], c[1]);
+              // Overlap along y is orientation-agnostic: use each segment's true
+              // span so right-to-left / bottom-to-top runs are not skipped (a
+              // collinear pair stored back-to-front would otherwise compute a
+              // negative overlap and slip past the floor — plans/027).
+              const ov = Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1])) - Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1]));
               if (ov <= 0 || dist >= PARALLEL_MIN - 1e-6) continue;
               const dir = a[0] >= c[0] ? 1 : -1;
               const seed = a[0] + dir * (PARALLEL_MIN - dist + 0.01);
@@ -2391,7 +2447,11 @@ export function nudgeParallel(
               }
             } else if (a[1] === b[1] && c[1] === d[1]) {
               const dist = Math.abs(a[1] - c[1]);
-              const ov = Math.min(b[0], d[0]) - Math.max(a[0], c[0]);
+              // Overlap along x is orientation-agnostic: use each segment's true
+              // span so right-to-left / bottom-to-top runs are not skipped (a
+              // collinear pair stored back-to-front would otherwise compute a
+              // negative overlap and slip past the floor — plans/027).
+              const ov = Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0])) - Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0]));
               if (ov <= 0 || dist >= PARALLEL_MIN - 1e-6) continue;
               const dir = a[1] >= c[1] ? 1 : -1;
               const seed = a[1] + dir * (PARALLEL_MIN - dist + 0.01);
@@ -2568,30 +2628,49 @@ function routeRelationships(svg: string): string {
   // chosen sides.
   const ALL_SIDES: Side[] = ["top", "bottom", "left", "right"];
   const ripLog: string[] = [];
+  // Debug probe (plans/027): set globalThis.__ER_RIPUP_DEBUG__ to log every
+  // candidate's cost, not just accepted flips.
+  const ripDbg = !!(globalThis as { __ER_RIPUP_DEBUG__?: boolean }).__ER_RIPUP_DEBUG__;
   for (let pass = 0; pass < ripupPasses; pass++) {
     let improved = false;
     for (let i = 0; i < polys.length; i++) {
+      // Direction of this link for the target-side preference (plans/027).
+      const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
+      const fromLeft = !!ba && !!bb && ba.cx <= bb.cx;
       for (let end = 0; end < 2; end++) {
         const cur = arranged[i][end];
         if (!cur) continue;
+        // Target endpoint (end 1) carries the side-preference penalty; the source
+        // (end 0) keeps its rank side and pays nothing.
+        const prefOf = (side: Side) =>
+          end === 1 ? SIDE_PREF_PEN * targetSideRank(side, fromLeft) : 0;
         const obs = polys.filter((_, j) => j !== i && _.length);
         const curCost = routeCost(polys[i], obs);
         let bestSide = cur.side;
-        let bestCost = curCost;
+        let bestCost = curCost + prefOf(cur.side);
+        if (ripDbg) {
+          const cp = routeCostParts(polys[i], obs);
+          ripLog.push(`RIPUP TRY i${i} e${end} ${rels[i].ids.join(">")} cur=${cur.side} curCost=${curCost.toFixed(1)} pref=${prefOf(cur.side).toFixed(0)} fromLeft=${fromLeft} len=${cp.len.toFixed(0)} bends=${cp.bends} cross=${cp.cross} endOn=${cp.endOn} ov=${cp.overlap.toFixed(0)} par=${cp.par.toFixed(0)} poly=${polys[i].map((p) => `(${p[0].toFixed(0)},${p[1].toFixed(0)})`).join("")}`);
+        }
         for (const alt of ALL_SIDES) {
           if (alt === cur.side) continue;
           arranged[i][end] = { side: alt, cross: cur.cross };
           offs = fanOffsets(boxes, rels, arranged);
           const cand = routeOne(i, obs);
           if (!cand.length) continue;
-          const c = routeCost(cand, obs);
+          const c = routeCost(cand, obs) + prefOf(alt);
+          if (ripDbg) {
+            const pp = routeCostParts(cand, obs);
+            ripLog.push(`RIPUP ALT i${i} e${end} ${cur.side}->${alt} cost=${routeCost(cand, obs).toFixed(1)} adj=${c.toFixed(1)} pts=${cand.length} len=${pp.len.toFixed(0)} bends=${pp.bends} cross=${pp.cross} endOn=${pp.endOn} ov=${pp.overlap.toFixed(0)} par=${pp.par.toFixed(0)} poly=${cand.map((p) => `(${p[0].toFixed(0)},${p[1].toFixed(0)})`).join("")}`);
+          }
           if (c < bestCost - 1e-6) { bestCost = c; bestSide = alt; }
         }
         arranged[i][end] = { side: bestSide, cross: cur.cross };
         offs = fanOffsets(boxes, rels, arranged);
         if (bestSide !== cur.side) {
           const cand = routeOne(i, obs);
-          if (cand.length && routeCost(cand, obs) < curCost - 1e-6) {
+          if (cand.length &&
+              routeCost(cand, obs) + prefOf(bestSide) < curCost + prefOf(cur.side) - 1e-6) {
             polys[i] = cand;
             improved = true;
             ripLog.push(`RIPUP ACCEPT p${pass} i${i} e${end} ${cur.side}->${bestSide} ${curCost.toFixed(1)}->${bestCost.toFixed(1)}`);
@@ -2616,20 +2695,27 @@ function routeRelationships(svg: string): string {
       let improved = false;
       for (let i = 0; i < polys.length; i++) {
         if (!polys[i].length) continue;
+        // Direction of this link for the target-side preference (plans/027).
+        const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
+        const fromLeft = !!ba && !!bb && ba.cx <= bb.cx;
         for (let end = 0; end < 2; end++) {
           const cur = arranged[i][end];
           if (!cur) continue;
+          // Target endpoint (end 1) carries the side-preference penalty; it only
+          // breaks ties between equal-crossing candidates, so crossings stay P0.
+          const prefOf = (side: Side) =>
+            end === 1 ? SIDE_PREF_PEN * targetSideRank(side, fromLeft) : 0;
           const obs = polys.filter((_, j) => j !== i && _.length);
           const curCost = routeCost(polys[i], obs);
           const curCross = crossingsOf(polys, i);
-          let bestSide = cur.side, bestCost = curCost, bestCross = curCross;
+          let bestSide = cur.side, bestCost = curCost + prefOf(cur.side), bestCross = curCross;
           for (const alt of ALL_SIDES) {
             if (alt === cur.side) continue;
             arranged[i][end] = { side: alt, cross: cur.cross };
             offs = fanOffsets(boxes, rels, arranged);
             const cand = routeOne(i, obs);
             if (!cand.length) continue;
-            const c = routeCost(cand, obs);
+            const c = routeCost(cand, obs) + prefOf(alt);
             const saved = polys[i];
             polys[i] = cand;
             const xc = crossingsOf(polys, i);
@@ -2657,6 +2743,45 @@ function routeRelationships(svg: string): string {
   refineRoutes(polys, routeOne, refinePasses);
   xminSweep(xminPasses);
 
+  // Fan anchor resync (plans/027): the rip-up and xminSweep passes re-derive
+  // `offs` for ALL edges after every candidate flip but re-route only the
+  // flipped edge, so a non-flipped edge can keep a polyline whose endpoint is
+  // a stale fan anchor from an older offset (huge-sample i65 ended 192.4px off
+  // its box46 anchor, collapsing the _65/_66 parallel pair to 0.00px). After
+  // the last sweep, re-route any edge whose endpoint no longer sits on its
+  // current fan anchor; accept when crossings do not increase and the cost does
+  // not blow up (25% + 50px slack — the re-route is a correctness fix, not an
+  // optimisation, so it only needs to avoid regressing geometry).
+  for (let i = 0; i < polys.length; i++) {
+    if (!polys[i].length) continue;
+    const sa = arranged[i][0], sb = arranged[i][1];
+    if (!sa || !sb) continue;
+    const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
+    if (!ba || !bb) continue;
+    const anchorA = sidePoint(ba, sa.side, offs.get(`${i}|0`)!);
+    const anchorB = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
+    const first = polys[i][0], last = polys[i][polys[i].length - 1];
+    const drift = Math.max(
+      Math.hypot(first[0] - anchorA[0], first[1] - anchorA[1]),
+      Math.hypot(last[0] - anchorB[0], last[1] - anchorB[1]),
+    );
+    if (drift <= GRID_EPS) continue;
+    const obs = polys.filter((_, j) => j !== i && _.length);
+    const curCost = routeCost(polys[i], obs);
+    const curCross = crossingsOf(polys, i);
+    const cand = routeOne(i, obs);
+    if (!cand.length) continue;
+    const saved = polys[i];
+    polys[i] = cand;
+    const xc = crossingsOf(polys, i);
+    polys[i] = saved;
+    const c = routeCost(cand, obs);
+    if (xc <= curCross && c <= curCost * 1.25 + 50) {
+      polys[i] = cand;
+      ripLog.push(`RESYNC i${i} ${rels[i].ids.join(">")} drift ${drift.toFixed(1)}px cross ${curCross}->${xc} cost ${curCost.toFixed(1)}->${c.toFixed(1)}`);
+    }
+  }
+
   // Parallel-floor post-pass (plans/020): `parallelPen` is distance-dominated,
   // so a router-chosen elbow that lands a few px short of PARALLEL_MIN (e.g. a
   // 56.49px run beside a partner's vertical) costs little and survives the
@@ -2667,6 +2792,24 @@ function routeRelationships(svg: string): string {
   // the elbow lands on (or beyond) it. Accept only when the violation shrinks,
   // crossings do not rise, and the cost stays near the old one.
   nudgeParallel(polys, boxes, ripLog, parFixPasses);
+  // Debug probe (plans/027): dump the final side/offset/endpoint state so a
+  // same-side fan convergence (two targets landing on one point) can be traced.
+  if (!!(globalThis as { __ER_SIDES_DEBUG__?: boolean }).__ER_SIDES_DEBUG__) {
+    const fan = new Map<string, number[]>();
+    for (let i = 0; i < rels.length; i++) {
+      const sa = arranged[i][0], sb = arranged[i][1];
+      if (!sb) continue;
+      const key = `${rels[i].ids[1]}|${sb.side}`;
+      let arr = fan.get(key);
+      if (!arr) { arr = []; fan.set(key, arr); }
+      arr.push(i);
+      const p = polys[i];
+      const end = p.length ? p[p.length - 1] : [NaN, NaN];
+      ripLog.push(`SIDES i${i} ${rels[i].ids.join(">")} src=${sa ? sa.side : "-"} tgt=${sb.side} offA=${offs.get(`${i}|0`)?.toFixed(1)} offB=${offs.get(`${i}|1`)?.toFixed(1)} end=(${end[0].toFixed(1)},${end[1].toFixed(1)})`);
+    }
+    for (const [key, members] of fan)
+      if (members.length > 1) ripLog.push(`FAN ${key} -> [${members.join(",")}]`);
+  }
   // Final parallel-floor report: worst remaining sub-floor run across all pairs.
   let worstPar = Infinity, worstPair = "";
   for (let j = 1; j < polys.length; j++)

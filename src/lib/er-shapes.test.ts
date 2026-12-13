@@ -31,6 +31,8 @@ import {
   countTrueCrossings,
   worstParallelGap,
   nudgeParallel,
+  targetSideOrder,
+  targetSideRank,
   type Side,
   type GBox,
 } from "./er-shapes";
@@ -748,6 +750,60 @@ describe("rearrangeSides", () => {
     expect(crossings(boxes, rels, defaults)).toBe(0);
     const arranged = rearrangeSides(boxes, rels, defaults);
     expect(arranged).toEqual(defaults);
+  });
+});
+
+/// Target-endpoint side preference (plans/027). A left→right link prefers the
+/// target's sides top, left, right, bottom; a right→left link prefers top, right,
+/// left, bottom. The facing side beats the far side and bottom. These tests pin
+/// the pure order/rank helpers and show the side rip-up keeping a target off its
+/// rank-default bottom when the preference makes a better-side flip acceptable.
+describe("target side preference", () => {
+  it("orders sides top-first for both link directions", () => {
+    expect(targetSideOrder(true)).toEqual(["top", "left", "right", "bottom"]);
+    expect(targetSideOrder(false)).toEqual(["top", "right", "left", "bottom"]);
+  });
+
+  it("ranks the facing side above the far side and bottom", () => {
+    // left→right: facing side is left, far side right, bottom last.
+    expect(targetSideRank("top", true)).toBe(0);
+    expect(targetSideRank("left", true)).toBe(1);
+    expect(targetSideRank("right", true)).toBe(2);
+    expect(targetSideRank("bottom", true)).toBe(3);
+    // right→left: facing side is right, far side left, bottom last.
+    expect(targetSideRank("top", false)).toBe(0);
+    expect(targetSideRank("right", false)).toBe(1);
+    expect(targetSideRank("left", false)).toBe(2);
+    expect(targetSideRank("bottom", false)).toBe(3);
+  });
+
+  it("keeps a target off its bottom default when the rip-up can improve it", () => {
+    // Source S right-bottom, target T left-top: a right→left link whose rank
+    // default puts the target on its BOTTOM edge (target above source), the
+    // least-preferred rank (3). The side rip-up weighs routeCost plus the
+    // target-side preference (SIDE_PREF_PEN·rank). With SIDE_PREF_PEN=200 the
+    // bottom endpoint's preference burden is 3·200=600, so the most-preferred
+    // top side (rank 0, burden 0) becomes reachable and wins even though its raw
+    // routeCost is a little higher: routeCost(top)=1018 < routeCost(bottom)+600.
+    // Without the preference the rip-up would keep T on its cheap bottom default.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 900 500">` +
+      node("er-entity-S-0", 650, 350) +
+      node("er-entity-T-1", 150, 100) +
+      `<path class="relationshipLine" data-id="id_entity-S-0_entity-T-1_0" d="M650,321.875 L150,321.875 L150,163.875" stroke="#333" fill="none"/>` +
+      `</svg>`;
+    const out = applyErShapeFixes(svg);
+    const d = /data-id="id_entity-S-0_entity-T-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    // Last point is the target endpoint. T's local box is 150 wide / 56.25 tall
+    // centred on (150,100), so its top edge is y = 100 - 28.125 = 71.875 and the
+    // rip-up lands the rounded elbow there at x = 150 (centre). The fixture's
+    // original d parked the target on its bottom at y = 163.875; that is the value
+    // to rule out.
+    const last = /L([\d.-]+) ([\d.-]+)\s*$/.exec(d)!;
+    const endX = Number(last[1]), endY = Number(last[2]);
+    expect(endY).toBeCloseTo(71.875, 1); // attached to the preferred top edge
+    expect(endX).toBeCloseTo(150, 1); // centred on the top edge
+    expect(endY).not.toBeCloseTo(163.875, 1); // NOT left on the bottom edge
   });
 });
 

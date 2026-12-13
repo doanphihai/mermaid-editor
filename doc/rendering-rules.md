@@ -219,6 +219,22 @@ cross coordinate (clamped into `[cornerFloor, sideLen − cornerFloor]`), so a l
 connector drops straight into the target instead of fanning off-centre
 (plans/020).
 
+### R4.7 Target-endpoint side preference
+A connector's **target** endpoint only (never the source) prefers attachment sides
+in a direction-dependent order: a left→right link prefers top, left, right, bottom;
+a right→left link prefers top, right, left, bottom. `targetSideOrder(fromLeft)` /
+`targetSideRank(side, fromLeft)` encode the order and `fromLeft` is
+`source.cx <= target.cx`. It is a **soft** penalty, not a hard constraint:
+`SIDE_PREF_PEN = 200` per preference rank (rank 0 = most preferred, so the best
+side pays 0) is added to `routeCost` in the side rip-up acceptance and as the
+`XMIN` tie-break, so a genuine crossing reduction (Priority 0) can still override
+it. `SIDE_PREF_PEN` is sized so a two-rank downgrade (2·PEN = 400) outweighs the
+largest raw-cost advantage seen on huge-sample (~360, edge `_26` flipping top→right)
+and a single-rank step (200) stays below `CROSS_PEN = 300`, so one crossing can
+still beat one preference step. The term is deliberately **not** in `arrangeCost`
+(the blind pre-pass proxy): adding it there broke the hop test via a greedy cascade
+(plans/027).
+
 ---
 
 ## Priority 5 — Markers & labels
@@ -303,23 +319,30 @@ non-ER SVGs):
 
 Inside `routeRelationships`: `rearrangeSides` → `fanOffsets` → A* per edge →
 `refineRoutes` → side rip-up → `refineRoutes` → `xminSweep` → `refineRoutes` →
-`xminSweep` → `nudgeParallel` → hop recomputation.
+`xminSweep` → fan anchor resync → `nudgeParallel` → hop recomputation. The
+resync pass (plans/027) re-routes any edge whose polyline endpoint no longer
+sits on its current fan anchor — the rip-up/xmin passes re-derive `offs` for
+all edges but re-route only the flipped one, so non-flipped edges can keep a
+stale anchor endpoint (huge-sample i65 ended 192.4px off, collapsing the
+_65/_66 parallel pair to 0.00px).
 
 ---
 
 ## Current measured state (huge-sample test case, post-perf)
 
 - Scale: 68 entities / 90 relationships (`notes/huge-sample.mermaid`, 692 lines).
-- Crossings: **67** true crossings, all hop-arced (skip 0) — the diagram is dense
+- Crossings: **62** true crossings, all hop-arced (skip 0) — the diagram is dense
   enough that most pairs cross once; hop arcs keep them visually clean.
-- Parallel violations: **29** runs below the 60px floor, worst gap **23.09px**
-  (`par-scan` exits 0 on the floor check); corridor-locked pairs cannot be
-  nudged further without cascading box/route changes.
+- Parallel violations: **36** runs below the 60px floor, worst gap **11.31px**
+  (i47×j78); corridor-locked pairs cannot be nudged further without cascading
+  box/route changes. The former 0.00px degenerate pair (_65/_66, stale fan
+  anchor) is fixed by the resync pass — i65 re-routed, drift 192.4px, crossings
+  4→3. `par-scan` is informational (always exits 0).
 - Render wall time: **~10.1s** headless (virtual-time-budget=600000), of which
   ~3s is mermaid.render + ELK and ~7s is `applyErShapeFixes` (routeRelationships
-  ≈ 98% of that). A* counters: 2083 calls / 4.13M pops / 28.9M cells / 9.04M
-  segment tests — deterministic across runs.
+  ≈ 98% of that). A* counters: ~2100 calls (2083 baseline + 19 resync re-routes)
+  / ~4.15M pops / ~29M cells / ~9M segment tests — deterministic across runs.
 - The app no longer freezes during the render: post-processing runs in a Web
   Worker (`src/lib/er-worker.ts`) with an inline fallback, and the toolbar shows
   a "Rendering…" badge while it runs.
-- Suite: 115 tests / 9 files green; `tsc --noEmit` and `vite build` clean.
+- Suite: 118 tests / 9 files green; `tsc --noEmit` and `vite build` clean.

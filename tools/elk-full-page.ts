@@ -12,6 +12,10 @@ const el = document.getElementById("out") as HTMLElement;
 if (location.search.includes("nofix")) {
   (globalThis as { __ER_NO_FIX__?: boolean }).__ER_NO_FIX__ = true;
 }
+// ?sidesdbg dumps the final side/offset/endpoint state (plans/027 fan probe).
+if (location.search.includes("sidesdbg")) {
+  (globalThis as { __ER_SIDES_DEBUG__?: boolean }).__ER_SIDES_DEBUG__ = true;
+}
 // Wait for the web font (linked in elk-full-page.html) so mermaid's text
 // measurement matches the live app, which has the font loaded at startup.
 Promise.all([
