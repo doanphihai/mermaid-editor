@@ -32,3 +32,10 @@ tools/elk-plan009.svg
 tools/elk-*.svg
 tools/elk-*-dom.html
 tools/elk-*-err.txt
+
+# sample.mermaid marker-verification harness (plans/021): generated bundle
+# + headless-DOM / stderr / extracted-SVG outputs.
+tools/sample-page.js
+tools/sample-dom.html
+tools/sample-err.txt
+tools/sample.svg

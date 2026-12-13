@@ -1,10 +1,10 @@
-// ELK prototype harness: renders notes/big-er.mermaid with the ELK layout
+// ELK prototype harness: renders notes/huge-sample.mermaid with the ELK layout
 // engine (layout: elk) and NO er-shapes post-processing, so we can judge ELK's
 // native layout quality against the current dagre render. Registration of the
 // ELK layout loader happens before the first render.
 import mermaid from "mermaid";
 import elkLayouts from "@mermaid-js/layout-elk";
-import src from "../notes/big-er.mermaid";
+import src from "../notes/huge-sample.mermaid";
 import { stripErNotes } from "../src/lib/er-shapes";
 import { ER_THEME_VARIABLES } from "../src/lib/er-theme";
 

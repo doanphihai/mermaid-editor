@@ -1,9 +1,10 @@
-// Full-pipeline ELK harness (plans/008): renders notes/big-er.mermaid through
-// the REAL renderMermaid path — ELK layout + the complete er-shapes
+// Full-pipeline ELK harness (plans/008): renders notes/huge-sample.mermaid
+// through the REAL renderMermaid path — ELK layout + the complete er-shapes
 // post-processing — so the headless DOM dump shows exactly what the app
-// produces. The raw-ELK prototype lives in elk-page.ts.
+// produces. The raw-ELK prototype lives in elk-page.ts. (Was big-er.mermaid;
+// replaced by huge-sample.mermaid in commit 185ad9b.)
 import { renderMermaid } from "../src/lib/mermaid";
-import src from "../notes/big-er.mermaid";
+import src from "../notes/huge-sample.mermaid";
 
 const el = document.getElementById("out") as HTMLElement;
 // Wait for the web font (linked in elk-full-page.html) so mermaid's text
@@ -21,6 +22,12 @@ Promise.all([
     document.body.appendChild(pre);
     document.title = err ? "err" : "done";
   })
-  .catch(() => {
+  .catch((e) => {
+    // Surface the failure in the DOM (not just the title) so a crashed or
+    // throwing render is diagnosable from the --dump-dom capture.
+    const pre = document.createElement("pre");
+    pre.id = "ripup-error";
+    pre.textContent = String((e && (e as Error).stack) || e);
+    document.body.appendChild(pre);
     document.title = "err";
   });

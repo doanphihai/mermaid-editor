@@ -1,9 +1,9 @@
-/// Real-file round-trip check: read big-er.mermaid, run it through the same
+/// Real-file round-trip check: read huge-sample.mermaid, run it through the same
 /// detectEol/toEol the Editor uses, and confirm the bytes are preserved.
 import fs from "node:fs";
 import { detectEol, toEol } from "../src/lib/eol.ts";
 
-const file = "<repo>/notes/big-er.mermaid";
+const file = "<repo>/notes/huge-sample.mermaid";
 const raw = fs.readFileSync(file, "utf8");
 const eol = detectEol(raw);
 // CodeMirror normalises the buffer to LF; the write re-applies `eol`.
