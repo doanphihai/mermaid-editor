@@ -44,14 +44,18 @@ function node(id: string, tx: number, ty: number, dividers = false): string {
 
 /// Two entities on different ranks sharing a centre x (vertical attachment) plus
 /// one on the same rank to the right (horizontal attachment). The first node
-/// carries dividers.
+/// carries dividers. The boxes are spaced so the plan-010 minimum gaps (GAP_Y=121
+/// vertical, GAP_X=216 horizontal) are already satisfied: 207-wide boxes 423 apart
+/// horizontally leave exactly 216, and 92-tall boxes 213 apart vertically leave
+/// exactly 121. separateBoxes therefore moves nothing and the centre-x alignment
+/// (and the straight midpoint routes it implies) is preserved.
 const ER_SVG =
   `<svg class="erDiagram" viewBox="0 0 200 200" style="max-width:200px">` +
   node("er-entity-CUSTOMER-0", 100, 50, true) +
-  node("er-entity-ORDER-1", 100, 250) +
-  node("er-entity-PRODUCT-2", 400, 50) +
-  `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0" d="M100,78 L100,222" stroke="#333" fill="none"/>` +
-  `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-PRODUCT-2_1" d="M175,50 L325,50" stroke="#333" fill="none"/>` +
+  node("er-entity-ORDER-1", 100, 263) +
+  node("er-entity-PRODUCT-2", 523, 50) +
+  `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0" d="M100,114 L100,235" stroke="#333" fill="none"/>` +
+  `<path class="relationshipLine" data-id="id_entity-CUSTOMER-0_entity-PRODUCT-2_1" d="M204,68 L420,68" stroke="#333" fill="none"/>` +
   `</svg>`;
 
 describe("applyErShapeFixes", () => {
@@ -96,15 +100,15 @@ describe("applyErShapeFixes", () => {
   it("snaps a different-rank relationship to a straight vertical midpoint line", () => {
     const out = applyErShapeFixes(ER_SVG);
     const d = /data-id="id_entity-CUSTOMER-0_entity-ORDER-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // CUSTOMER bottom-centre (100, 113.875) -> ORDER top-centre (100, 221.875).
-    expect(d).toBe("M100 113.875 L100 221.875");
+    // CUSTOMER bottom-centre (100, 113.875) -> ORDER top-centre (100, 234.875).
+    expect(d).toBe("M100 113.875 L100 234.875");
   });
 
   it("snaps a same-rank relationship to a straight horizontal midpoint line", () => {
     const out = applyErShapeFixes(ER_SVG);
     const d = /data-id="id_entity-CUSTOMER-0_entity-PRODUCT-2_1"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // CUSTOMER right-centre (203.5, 67.875) -> PRODUCT left-centre (296.5, 67.875).
-    expect(d).toBe("M203.5 67.875 L296.5 67.875");
+    // CUSTOMER right-centre (203.5, 67.875) -> PRODUCT left-centre (419.5, 67.875).
+    expect(d).toBe("M203.5 67.875 L419.5 67.875");
   });
 
   it("rounds the elbow of a diagonal (different rank, different x) relationship", () => {
@@ -118,11 +122,12 @@ describe("applyErShapeFixes", () => {
     const d = /data-id="id_entity-A-0_entity-D-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
     // Different ranks -> vertical attachment. The obstacle-aware router (plans/007)
     // leaves A's bottom-centre vertically and, because D sits far below, turns
-    // horizontally at the end-stub y (203.875, 18px above D's top edge) before
-    // dropping onto D. Both corners rounded with radius 8 and both stay clear of
-    // the endpoint marker zones; the line never crosses either box.
+    // horizontally at the elbow y (161.375) before dropping onto D's top-centre.
+    // The plan-010 GAP_Y=121 opens the rank gap to exactly 121 (A bottom 107.375,
+    // D top 228.375) and the longer END_STUB pushes the elbow well clear of both
+    // marker zones. Both corners rounded with radius 8; the line never crosses a box.
     expect(d).toBe(
-      "M100 113.875 L100 195.875 Q100 203.875 108 203.875 L242 203.875 Q250 203.875 250 211.875 L250 221.875"
+      "M100 107.375 L100 153.375 Q100 161.375 108 161.375 L242 161.375 Q250 161.375 250 169.375 L250 228.375"
     );
   });
 
@@ -140,20 +145,20 @@ describe("applyErShapeFixes", () => {
       `</svg>`;
     const out = applyErShapeFixes(svg);
     const d = /data-id="id_entity-A-0_entity-B-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
-    // The two boxes start 8px apart vertically; the separation pass first opens
-    // that to BOX_GAP (24), then the router leaves A's bottom-centre and B's
-    // top-centre vertically, the two stubs (12px each, clamped to gap*0.5) meeting
-    // at the elbow y (117.875) in the middle of the rank gap. Both corners rounded
-    // with radius 8 and clear of the marker zones; the line never crosses either box.
+    // The two boxes start 8px apart vertically; the separation pass opens that to
+    // the plan-010 GAP_Y (121), then the router leaves A's bottom-centre and B's
+    // top-centre vertically, the two stubs meeting at the elbow y (124.375) in the
+    // middle of the rank gap. Both corners rounded with radius 8 and clear of the
+    // marker zones; the line never crosses either box.
     expect(d).toBe(
-      "M100 105.875 L100 111.875 Q100 117.875 106 117.875 L214 117.875 Q220 117.875 220 123.875 L220 129.875"
+      "M100 57.375 L100 116.375 Q100 124.375 108 124.375 L212 124.375 Q220 124.375 220 132.375 L220 178.375"
     );
   });
 
   it("recomputes the viewBox from real content and drops max-width", () => {
     const out = applyErShapeFixes(ER_SVG);
-    // Content spans x -3.5..503.5, y 21.875..313.875; pad 8 -> -11.5 13.875 523 308.
-    expect(out).toContain('viewBox="-11.5 13.875 523 308"');
+    // Content spans x -3.5..626.5, y 21.875..326.875; pad 8 -> -11.5 13.875 646 321.
+    expect(out).toContain('viewBox="-11.5 13.875 646 321"');
     expect(out).toContain("max-width: none");
     expect(out).not.toContain("max-width:200px");
   });

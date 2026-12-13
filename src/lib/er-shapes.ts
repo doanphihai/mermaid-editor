@@ -92,7 +92,8 @@ const STANDOFF = 16;
 const ENDPOINT_CLEAR = 2;
 
 /// Cost added per direction change in the router, so routes prefer few elbows.
-const TURN_PENALTY = 8;
+/// Raised to 40 (plans/010) so corner count is a strong minimisation target.
+const TURN_PENALTY = 40;
 
 /// Grid collision epsilon: a point/segment is "inside" an obstacle only when it
 /// is strictly past the obstacle edge by more than this, so a line running
@@ -100,12 +101,16 @@ const TURN_PENALTY = 8;
 /// not treated as a collision.
 const GRID_EPS = 0.01;
 
-/// Minimum gap (plans/007) left between two entity boxes after the post-layout
-/// separation pass. dagre places boxes from *estimated* sizes and `fixEntityBoxes`
-/// can grow them, so two boxes can end up overlapping on the real rendered
-/// geometry; this pass nudges them apart along the axis of least penetration so
-/// entities never render on top of one another.
-const BOX_GAP = 24;
+/// Minimum gaps (plans/010) left between two entity boxes after the post-layout
+/// separation pass, per axis. dagre/ELK place boxes from *estimated* sizes and
+/// `fixEntityBoxes` can grow them, so two boxes can end up too close on the real
+/// rendered geometry; this pass nudges them apart along the axis of least
+/// penetration until the axis-specific gap is met. The targets are the distances
+/// the user called out as the reference: the vertical gap equals the current
+/// `plume`↔`plume_site` separation (121px) and the horizontal gap equals the
+/// current `flight_chunk`↔`observable_site` separation (216px).
+const GAP_X = 216;
+const GAP_Y = 121;
 
 /// Upper bound on separation iterations. Each pass resolves at least one pair,
 /// so this only caps pathological chains; convergence is detected early.
@@ -120,17 +125,38 @@ const SEPARATE_PASSES = 60;
 const MAX_NUDGE = 96;
 
 /// Minimum length of the perpendicular stub a connector leaves an entity on
-/// before its first elbow (plans/007). The reference render never places an
-/// elbow within ~18px of an endpoint, so the rounded corner (radius 8) stays
-/// clear of the crow's-foot marker zone (~10.5px). Clamped to `gap * 0.5` at
-/// the call sites so two stubs facing each other across a narrow gap never
-/// cross.
-const END_STUB = 18;
+/// before its first elbow (plans/007, tripled in plans/010). The reference render
+/// never places an elbow close to an endpoint; the user asked for the head/tail →
+/// first-corner distance to be 3x larger, so this went 18 → 54. Clamped to
+/// `gap * 0.5` at the call sites so two stubs facing each other across a narrow
+/// gap never cross, with a `MIN_STUB` floor so a near-touching pair of boxes
+/// cannot collapse the stub below the marker zone.
+const END_STUB = 54;
 
-/// Soft clearance band around another already-routed edge (plans/009). A step
-/// whose midpoint falls inside this band pays `NEAR_PEN` per px, so routes keep
-/// a visible gap from neighbouring lines without ever being forced to block.
-const EDGE_CLEAR = 6;
+/// Minimum perpendicular stub length (plans/010). The first corner is rounded
+/// with `CORNER_RADIUS`, and that arc bulges ~0.36*r back toward the endpoint,
+/// so the stub must out-run the 12px marker zone by that amount. 16px keeps the
+/// *visible* rounded corner clear of the marker zone even when the two boxes
+/// nearly touch and `gap * 0.5` would otherwise collapse the stub.
+const MIN_STUB = 16;
+
+/// Radius of the keep-out disk around each attachment endpoint (plans/010). It
+/// only has to clear the crow's-foot marker zone (geom-check flags corners within
+/// 12px of an endpoint), so it stays small even though the stub is now 54px —
+/// the router may place elbows anywhere between this radius and the stub tip.
+const KEEP_OUT = 14;
+
+/// Centre proximity (px) that counts two entities as "aligned" for the
+/// alignEntities pass (plans/010). Boxes whose centres are this close on one axis
+/// are snapped onto a shared column/row mean.
+const ALIGN_TOL = 24;
+
+/// Soft clearance band around another already-routed edge (plans/009, doubled in
+/// plans/010). A step whose midpoint falls inside this band pays `NEAR_PEN` per
+/// px, so routes keep a visible gap from neighbouring lines without ever being
+/// forced to block. 12px keeps two parallel connectors at least twice as far
+/// apart as the old 6px band.
+const EDGE_CLEAR = 12;
 
 /// Rip-up & reroute penalties (plans/009). A proper crossing of another edge is
 /// the worst outcome (it needs a hop and reads as an X), an obstacle endpoint
@@ -817,13 +843,75 @@ function fixEntityBoxes(svg: string): string {
   return applyEdits(svg, edits);
 }
 
+/// Entity alignment pass (plans/010).
+///
+/// ELK/dagre place boxes freely, so near-miss columns and rows end up a few px
+/// off. This pass clusters boxes whose centre-x (or centre-y) are within
+/// `ALIGN_TOL` of each other and snaps each cluster onto its mean centre along
+/// that axis, so entities that "look" aligned are exactly aligned. It runs
+/// before `separateBoxes`, which re-opens any gap the snapping closed.
+function alignEntities(svg: string): string {
+  type Item = { start: number; end: number; tr: Pt; lb: [number, number, number, number] };
+  const items: Item[] = [];
+  for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
+    const tr = translateOf(node.attrs);
+    const lb = outerPathLocalBBox(svg.slice(node.start, node.end));
+    if (!tr || !lb) continue;
+    items.push({ start: node.start, end: node.end, tr, lb });
+  }
+  if (items.length < 2) return svg;
+
+  // Centre of each box in global coords.
+  const cx = items.map((it) => it.tr[0] + (it.lb[0] + it.lb[2]) / 2);
+  const cy = items.map((it) => it.tr[1] + (it.lb[1] + it.lb[3]) / 2);
+
+  // Single-linkage clustering on the sorted centres: consecutive boxes whose
+  // centres are within ALIGN_TOL join the same cluster.
+  const cluster = (coords: number[]): number[] => {
+    const order = coords.map((c, i) => [c, i] as [number, number])
+      .sort((a, b) => a[0] - b[0]);
+    const target = new Array<number>(coords.length).fill(NaN);
+    let k = 0;
+    while (k < order.length) {
+      let m = k;
+      while (m + 1 < order.length && order[m + 1][0] - order[k][0] <= ALIGN_TOL) m++;
+      if (m > k) {
+        let mean = 0;
+        for (let t = k; t <= m; t++) mean += coords[order[t][1]];
+        mean /= m - k + 1;
+        for (let t = k; t <= m; t++) target[order[t][1]] = mean;
+      }
+      k = m + 1;
+    }
+    return target;
+  };
+
+  const tx = cluster(cx);
+  const ty = cluster(cy);
+
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const dx = Number.isFinite(tx[i]) ? tx[i] - cx[i] : 0;
+    const dy = Number.isFinite(ty[i]) ? ty[i] - cy[i] : 0;
+    if (dx === 0 && dy === 0) continue;
+    const it = items[i];
+    const orig = svg.slice(it.start, it.end);
+    const next = orig.replace(
+      /transform="translate\(([-\d.]+)[,\s]+([-\d.]+)\)"/,
+      `transform="translate(${f(it.tr[0] + dx)}, ${f(it.tr[1] + dy)})"`
+    );
+    if (next !== orig) edits.push({ start: it.start, end: it.end, text: next });
+  }
+  return applyEdits(svg, edits);
+}
+
 /// Post-layout entity de-overlap (plans/007).
 ///
 /// dagre positions boxes from estimated sizes and `fixEntityBoxes` can grow a
 /// box downward, so on the *real* rendered geometry two boxes can still overlap
 /// (seen live on `big`: plume over deliverable_plume). This pass reads each
-/// node group's actual translate + local box, and while any pair overlaps by
-/// less than `BOX_GAP` apart, pushes the pair apart along the axis of least
+/// node group's actual translate + local box, and while any pair is closer than
+/// its axis gap (`GAP_X`/`GAP_Y`), pushes the pair apart along the axis of least
 /// penetration (half the shift to each box, so neither runs away). Moving the
 /// group translate moves the whole entity (rect, dividers, labels) together;
 /// relationship lines and their labels are re-routed/re-positioned afterwards
@@ -852,19 +940,19 @@ function separateBoxes(svg: string): string {
         // Horizontal / vertical penetration (positive = overlapping).
         const px = Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
         const py = Math.min(a[3], b[3]) - Math.max(a[1], b[1]);
-        // Decide an axis + total shift that leaves >= BOX_GAP on that axis.
+        // Decide an axis + total shift that leaves >= the axis gap on that axis.
         // Overlapping pairs push along the least-penetrated axis; pairs that are
         // merely touching / too close on one axis (while overlapping the other)
         // are opened on the tight axis so a connector always has a corridor.
         let axis: "x" | "y" | null = null;
         let shift = 0;
         if (px > 0 && py > 0) {
-          if (px <= py) { axis = "x"; shift = px + BOX_GAP; }
-          else { axis = "y"; shift = py + BOX_GAP; }
-        } else if (px > 0 && -py < BOX_GAP) {
-          axis = "y"; shift = BOX_GAP + py;
-        } else if (py > 0 && -px < BOX_GAP) {
-          axis = "x"; shift = BOX_GAP + px;
+          if (px <= py) { axis = "x"; shift = px + GAP_X; }
+          else { axis = "y"; shift = py + GAP_Y; }
+        } else if (px > 0 && -py < GAP_Y) {
+          axis = "y"; shift = GAP_Y + py;
+        } else if (py > 0 && -px < GAP_X) {
+          axis = "x"; shift = GAP_X + px;
         }
         if (!axis) continue;
         const ca: Pt = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2];
@@ -1008,7 +1096,10 @@ function clearCorridors(svg: string): string {
     const e = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
     const vertical = !sameRank(ba, bb);
     const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
-    const stub = Math.max(4, Math.min(END_STUB, gap * 0.5));
+    // Floor the stub at MIN_STUB so the first (rounded) corner always sits clear
+    // of the marker zone even when the boxes nearly touch and gap*0.5 would
+    // collapse it (plans/010).
+    const stub = Math.max(MIN_STUB, Math.min(END_STUB, gap * 0.5));
     const na = sideNormal(sa.side), nb = sideNormal(sb.side);
     const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
     const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
@@ -1240,10 +1331,12 @@ function routeRelationships(svg: string): string {
     }
 
     // Perpendicular stubs: the line leaves each box perpendicular to its edge and
-    // stands off by `stub`. The gap*0.4 clamp keeps stubs from overshooting in a
-    // narrow rank gap (the wide-but-shallow ORDER->LINE_ITEM case, 8px gap).
+    // stands off by `stub`. The gap*0.5 clamp keeps stubs from overshooting in a
+    // narrow rank gap; the MIN_STUB floor guarantees the first (rounded) corner
+    // lands clear of the 12px marker zone even when the boxes nearly touch and
+    // gap*0.5 would collapse the stub (plans/010).
     const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
-    const stub = Math.max(4, Math.min(END_STUB, gap * 0.5));
+    const stub = Math.max(MIN_STUB, Math.min(END_STUB, gap * 0.5));
     const na = sideNormal(sa.side), nb = sideNormal(sb.side);
     const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
     const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
@@ -1251,7 +1344,7 @@ function routeRelationships(svg: string): string {
     // Keep-out disks just clear of the crow's-foot marker zone (geom-check flags
     // corners within 12px of an endpoint), not the full stub, so the router keeps
     // freedom near the attachment without letting an elbow land in the marker.
-    const ko = Math.min(stub, END_STUB - 4);
+    const ko = Math.min(stub, KEEP_OUT);
     const mid = astarRoute(s2, e2, rects, obstacles, [
       { c: s, r: ko },
       { c: e, r: ko },
@@ -1637,6 +1730,9 @@ export function applyErShapeFixes(svg: string): string {
   // extent (and thus the box width) reflects only keys|name|type.
   out = dropEmptyCommentLabels(out);
   out = fixEntityBoxes(out);
+  // Snap near-aligned centres onto shared columns/rows (plans/010), then let
+  // separateBoxes re-open any gap the snapping closed.
+  out = alignEntities(out);
   out = separateBoxes(out);
   // Move entities to open connector corridors (plans/007 revision), re-settling
   // box-box overlaps between sweeps because a nudge can create one. Stops as
