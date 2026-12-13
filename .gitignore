@@ -26,3 +26,9 @@ tools/elk-full.svg
 tools/elk-fresh.svg
 tools/elk-err.txt
 tools/elk-plan009.svg
+
+# Plan-015 debug renders (adaptive-fan / PAR_PEN tuning sweeps) and their
+# headless-DOM / stderr captures. Rebuild via esbuild + headless Edge.
+tools/elk-*.svg
+tools/elk-*-dom.html
+tools/elk-*-err.txt

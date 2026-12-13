@@ -76,6 +76,14 @@ const MIN_ENTITY_HEIGHT = 92;
 /// compact, content-sized footprint instead of mermaid's padded one.
 const ENTITY_PAD = 8;
 
+/// Horizontal margin kept between the leftmost (keys) column's box edge and its
+/// "PK"/"FK" text, and between the text and the keys|name divider (plans/015).
+/// mermaid centres the keys text in a wide, content-agnostic column, so it reads
+/// as floating with no margin. `optimizeKeysColumn` shrinks that column to the
+/// keys text width plus this margin on each side, matching the 12.5px inset the
+/// name/type columns already use.
+const KEYS_MARGIN = 12.5;
+
 /// Padding added around the recomputed content bounding box for the viewBox.
 /// mermaid's own `setupViewPortForSVG` uses padding = 8.
 const VIEWBOX_PADDING = 8;
@@ -188,7 +196,7 @@ const NEAR_PEN = 0.15;
 /// above TURN_PENALTY so separating a too-close pair always beats adding an
 /// elbow: a 48px-overlap pair sitting 18px inside the band pays ~32·PAR_PEN,
 /// which at 6.0 (~200) dwarfs the 80-cost of a bend and any plausible detour.
-const PAR_PEN = 6.0;
+const PAR_PEN = 12.0;
 
 /// Number of rip-up & reroute passes over the whole edge set. Each pass re-routes
 /// every edge against the others and keeps an improvement only when it lowers
@@ -361,7 +369,15 @@ function sidePoint(box: GBox, side: Side, off: number): Pt {
 /// midpoint behaviour.
 function distributeOffsets(n: number, sideLen: number): number[] {
   if (n <= 1) return [sideLen / 2];
-  const inset = Math.min(sideLen * SIDE_INSET_FRACTION, sideLen / 2 - CORNER_RADIUS - 2);
+  const cornerFloor = CORNER_RADIUS + 2;
+  let inset = Math.min(sideLen * SIDE_INSET_FRACTION, sideLen / 2 - cornerFloor);
+  // Keep adjacent attachment points at least PARALLEL_MIN apart so the parallel
+  // runs they seed meet the separation floor (plans/011). The default fan can be
+  // tighter than the floor when many connectors share one side of a narrow box
+  // (e.g. six edges off flight_chunk's bottom). Shrink the corner inset only as
+  // far as needed, never below the corner-clearance floor.
+  const maxInset = (sideLen - (n - 1) * PARALLEL_MIN) / 2;
+  if (inset > maxInset) inset = Math.max(cornerFloor, maxInset);
   const lo = inset, hi = sideLen - inset;
   const step = (hi - lo) / (n - 1);
   return Array.from({ length: n }, (_, i) => lo + step * i);
@@ -893,6 +909,115 @@ function fixEntityBoxes(svg: string): string {
           return tag;
         }) +
         close
+    );
+    if (inner !== orig) edits.push({ start: node.start, end: node.end, text: inner });
+  }
+  return applyEdits(svg, edits);
+}
+
+/// Shrink the leftmost (keys) column to its content and give the "PK"/"FK" text
+/// a proper margin (plans/015).
+///
+/// mermaid lays the keys column out content-agnostic and CENTRES the keys text
+/// in it, so on wide entities the column is hundreds of px wide with the text
+/// floating mid-column and no margin (flight_chunk: a 302px column around an
+/// 18px "PK"). This pass, run right after `fixEntityBoxes` (which has already
+/// cleaned the dividers to straight lines), recomputes the keys column as
+/// `keysTextWidth + 2*KEYS_MARGIN` and removes the excess from the RIGHT of the
+/// keys column only:
+///   - the keys|name divider (and every divider right of it) moves left by
+///     `delta`, and the name/type labels move with it so their columns keep both
+///     their width and their 12.5px inset;
+///   - the box's right edge moves left by `delta`, so the box narrows by exactly
+///     the keys-column excess;
+///   - the keys labels are re-anchored to `boxLeft + KEYS_MARGIN`, giving the
+///     text the same margin the name/type columns use.
+/// The left edge, the keys text's left margin, and the name/type column widths
+/// are all preserved; only wasted keys-column space is removed. `delta` is
+/// clamped so the box never shrinks below MIN_ENTITY_WIDTH. `alignEntities`
+/// (which runs next) re-snaps any centre shift this causes.
+function optimizeKeysColumn(svg: string): string {
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const node of findGroups(svg, (t) => /class="node\b/.test(t) && /-entity-/.test(t))) {
+    const orig = svg.slice(node.start, node.end);
+    const box = outerPathLocalBBox(orig);
+    if (!box) continue;
+    const [x0, y0, x1, y1] = box;
+    // Keys-column content: the widest keys foreignObject and the shared keys x.
+    let keysX = NaN, keysW = 0;
+    const keysRe =
+      /<g class="label attribute-keys" transform="translate\(([-\d.]+),\s*[-\d.]+\)"[^>]*>\s*<foreignObject[^>]*width="([\d.]+)"/g;
+    let km: RegExpExecArray | null;
+    while ((km = keysRe.exec(orig)) !== null) {
+      const x = parseFloat(km[1]), w = parseFloat(km[2]);
+      if (!isFinite(x) || !isFinite(w)) continue;
+      if (isNaN(keysX)) keysX = x;
+      if (w > keysW) keysW = w;
+    }
+    if (isNaN(keysX) || keysW <= 0) continue;
+    // Vertical dividers (keys|name is the leftmost). Collect their x from the
+    // visible stroke paths fixEntityBoxes rewrote to clean straight lines.
+    const divXs: number[] = [];
+    for (const dm of orig.matchAll(/<g class="divider"[^>]*>([\s\S]*?)<\/g>/g)) {
+      for (const pm of dm[1].matchAll(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g)) {
+        if (/stroke="none"/.test(pm[0])) continue;
+        const pts = pathPoints(pm[1]);
+        if (pts.length < 2) continue;
+        const xs = pts.map((p) => p[0]);
+        if (Math.max(...xs) - Math.min(...xs) < 0.01) divXs.push(xs[0]);
+      }
+    }
+    if (!divXs.length) continue;
+    divXs.sort((a, b) => a - b);
+    const div1 = divXs[0]; // keys|name divider
+    const currentKeysW = div1 - x0;
+    const desiredKeysW = keysW + 2 * KEYS_MARGIN;
+    if (currentKeysW <= desiredKeysW + 0.01) continue; // already tight
+    let delta = currentKeysW - desiredKeysW;
+    const maxDelta = x1 - x0 - MIN_ENTITY_WIDTH; // keep the box >= min width
+    if (delta > maxDelta) delta = Math.max(0, maxDelta);
+    if (delta <= 0.01) continue;
+    const newBoxR = x1 - delta;
+    let inner = orig;
+    // 1. Box: right edge moves left by delta (left edge fixed).
+    const rd = roundedRect(x0, y0, newBoxR, y1, CORNER_RADIUS);
+    inner = inner.replace(
+      /(<g class="outer-path"[^>]*>)([\s\S]*?)(<\/g>)/,
+      (_w, open: string, body: string, close: string) =>
+        open + body.replace(/\bd="[^"]*"/g, `d="${rd}"`) + close
+    );
+    // 2. Dividers: verticals shift left by delta; horizontals re-span to the new
+    //    right edge (left edge fixed).
+    inner = inner.replace(
+      /(<g class="divider"[^>]*>)([\s\S]*?)(<\/g>)/g,
+      (_w, open: string, body: string, close: string) =>
+        open +
+        body.replace(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g, (tag: string, d: string) => {
+          if (/stroke="none"/.test(tag)) return tag; // invisible fill path; leave it
+          const pts = pathPoints(d);
+          if (pts.length < 2) return tag;
+          const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+          const horiz = Math.max(...ys) - Math.min(...ys) < 0.01;
+          const vert = Math.max(...xs) - Math.min(...xs) < 0.01;
+          if (horiz) return tag.replace(`d="${d}"`, `d="M${f(x0)} ${f(ys[0])} L${f(newBoxR)} ${f(ys[0])}"`);
+          if (vert)
+            return tag.replace(
+              `d="${d}"`,
+              `d="M${f(xs[0] - delta)} ${f(Math.min(...ys))} L${f(xs[0] - delta)} ${f(Math.max(...ys))}"`
+            );
+          return tag;
+        }) +
+        close
+    );
+    // 3. Name & type labels shift left by delta so their columns keep width+inset.
+    inner = inner.replace(
+      /(class="label attribute-(?:name|type)" transform="translate\()([-\d.]+)/g,
+      (_m, pre: string, x: string) => pre + f(parseFloat(x) - delta)
+    );
+    // 4. Keys labels re-anchored to boxLeft + KEYS_MARGIN (text margin restored).
+    inner = inner.replace(
+      /(class="label attribute-keys" transform="translate\()([-\d.]+)/g,
+      (_m, pre: string) => pre + f(x0 + KEYS_MARGIN)
     );
     if (inner !== orig) edits.push({ start: node.start, end: node.end, text: inner });
   }
@@ -1614,9 +1739,10 @@ function reorderAttributeColumns(svg: string): string {
 ///   2. Anchoring — the native glyph is 57 units wide with refX at the lens tip,
 ///      so its circle trails ~36px back along the line and a short final stub
 ///      never reaches it; the line runs under the circle and through the glyph.
-///      The redrawn glyph is 18 units and refX sits at the trident TIP, so the
+///      The redrawn glyph is 23 units and refX sits at the trident TIP, so the
 ///      whole glyph trails BEHIND the endpoint: the line ends at the box and the
-///      circle sits on the line, prongs beyond it.
+///      circle sits on the line, prongs beyond it. The three prongs are 10 units
+///      long (2x the initial 5) so the crow's foot reads clearly at render size.
 /// The circle is filled white (ER_CSS `.marker.zeroOrMore circle`) so it occludes
 /// the line instead of letting it show through. scaleMarkers skips these markers
 /// (id ends in zeroOrMoreEnd/Start) so its generic rescale/re-anchor does not
@@ -1632,17 +1758,18 @@ function redrawZeroOrMoreMarkers(svg: string): string {
       if (!isEnd && !isStart) return full;
       const cls = /class="([^"]*)"/.exec(attrs);
       const clsAttr = cls ? ` class="${cls[1]}"` : '';
-      // End: trident tip at the endpoint (refX=18), glyph trails back along the
+      // End: trident tip at the endpoint (refX=23), glyph trails back along the
       // line; circle x=1..13, prongs fan from the circle edge (x=13) to the tip
-      // (x=18). Start: mirrored (refX=0, circle x=5..17, prongs fan to x=0).
-      const refX = isEnd ? 18 : 0;
-      const circleCx = isEnd ? 7 : 11;
-      const hubX = isEnd ? 13 : 5;
-      const tipX = isEnd ? 18 : 0;
+      // (x=23) — prongs are 10 units (2x the original 5). Start: mirrored
+      // (refX=0, circle x=10..22, prongs fan from x=10 back to x=0).
+      const refX = isEnd ? 23 : 0;
+      const circleCx = isEnd ? 7 : 16;
+      const hubX = isEnd ? 13 : 10;
+      const tipX = isEnd ? 23 : 0;
       const d = `M${hubX},9 L${tipX},9 M${hubX},9 L${tipX},4 M${hubX},9 L${tipX},14`;
       return (
-        `<marker id="${id}"${clsAttr} refX="${refX}" refY="9" markerWidth="18" markerHeight="18" ` +
-        `viewBox="0 0 18 18" orient="auto" markerUnits="userSpaceOnUse">` +
+        `<marker id="${id}"${clsAttr} refX="${refX}" refY="9" markerWidth="23" markerHeight="18" ` +
+        `viewBox="0 0 23 18" orient="auto" markerUnits="userSpaceOnUse">` +
         `<circle cx="${circleCx}" cy="9" r="6" fill="#ffffff"></circle>` +
         `<path d="${d}" fill="none"></path>` +
         `</marker>`
@@ -1837,6 +1964,10 @@ export function applyErShapeFixes(svg: string): string {
   // extent (and thus the box width) reflects only keys|name|type.
   out = dropEmptyCommentLabels(out);
   out = fixEntityBoxes(out);
+  // Shrink the over-wide keys column to its content and restore its text margin
+  // (plans/015). Runs after fixEntityBoxes (clean dividers) and before
+  // alignEntities, which re-snaps the centre shift the narrower boxes cause.
+  out = optimizeKeysColumn(out);
   // Snap near-aligned centres onto shared columns/rows (plans/010), then let
   // separateBoxes re-open any gap the snapping closed.
   out = alignEntities(out);

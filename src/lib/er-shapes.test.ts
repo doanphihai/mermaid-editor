@@ -289,15 +289,15 @@ describe("marker size, label placement, paint order", () => {
       `</defs></svg>`;
     const out = applyErShapeFixes(svg);
     const tag = /<marker id="er_a_zeroOrMoreEnd"[^>]*>[\s\S]*?<\/marker>/.exec(out)![0];
-    // Compact 18-unit glyph; refX at the trident tip so the glyph trails behind
+    // Compact 23-unit glyph; refX at the trident tip so the glyph trails behind
     // the endpoint and the line reaches the circle.
-    expect(tag).toContain('refX="18"');
-    expect(tag).toContain('markerWidth="18"');
-    expect(tag).toContain('viewBox="0 0 18 18"');
+    expect(tag).toContain('refX="23"');
+    expect(tag).toContain('markerWidth="23"');
+    expect(tag).toContain('viewBox="0 0 23 18"');
     // Circle cx=7 r=6 → spans x 1..13; prongs fan from the circle edge (13) to
-    // the tip (18).
+    // the tip (23) — 10 units long (2x the original 5).
     expect(tag).toContain('cx="7"');
-    expect(tag).toContain('d="M13,9 L18,9 M13,9 L18,4 M13,9 L18,14"');
+    expect(tag).toContain('d="M13,9 L23,9 M13,9 L23,4 M13,9 L23,14"');
   });
 
   it("redraws zeroOrMoreStart as a mirrored tip-anchored trident (plans/014)", () => {
@@ -309,11 +309,11 @@ describe("marker size, label placement, paint order", () => {
       `</defs></svg>`;
     const out = applyErShapeFixes(svg);
     const tag = /<marker id="er_a_zeroOrMoreStart"[^>]*>[\s\S]*?<\/marker>/.exec(out)![0];
-    // Mirror of End: refX=0 (tip at the start vertex), circle cx=11, prongs fan
-    // from the circle edge (5) to the tip (0).
+    // Mirror of End: refX=0 (tip at the start vertex), circle cx=16, prongs fan
+    // from the circle edge (10) back to the tip (0) — 10 units long.
     expect(tag).toContain('refX="0"');
-    expect(tag).toContain('cx="11"');
-    expect(tag).toContain('d="M5,9 L0,9 M5,9 L0,4 M5,9 L0,14"');
+    expect(tag).toContain('cx="16"');
+    expect(tag).toContain('d="M10,9 L0,9 M10,9 L0,4 M10,9 L0,14"');
   });
 
   /// An edge label whose transform drifted (mermaid positions labels on the
@@ -434,6 +434,62 @@ describe("attribute column reorder (PK first)", () => {
       `<g class="outer-path"><path d="${SMALL_BOX}" fill="#fff" stroke="none"/>` +
       `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/></g></g></svg>`;
     expect(applyErShapeFixes(svg)).toContain('id="er-entity-B-0"');
+  });
+});
+
+/// optimizeKeysColumn shrinks the leftmost (keys) column to its content width
+/// plus 2*KEYS_MARGIN and re-anchors the keys text at boxLeft + KEYS_MARGIN
+/// (plans/015). It runs after fixEntityBoxes, so it sees the grown box and the
+/// straight-line dividers; it moves the box's right edge, the dividers and the
+/// name/type labels left by `delta` and re-anchors the keys labels.
+describe("optimizeKeysColumn", () => {
+  /// One entity whose keys column is over-wide. Post-reorder the keys label sits
+  /// at x=-50 (width 40), the keys|name divider at x=20, name at x=40 and type at
+  /// x=200; the label extent makes the box 496 wide (x0=-248), so the keys column
+  /// is 268px around a 40px glyph — far above the 65px (40 + 2*12.5) it should be.
+  const KC_SVG =
+    `<svg class="erDiagram" viewBox="0 0 600 200">` +
+    `<g class="node default core" id="er-entity-KC-0" transform="translate(0,0)">` +
+    `<g class="outer-path"><path d="${SMALL_BOX}" fill="#ffffff" stroke="none"/>` +
+    `<path d="${SMALL_BOX}" stroke="#1a1a1a" fill="none"/></g>` +
+    `<g class="divider"><path d="M-75 -9.375 L75 -9.375" stroke="none" fill="#ffffff"/>` +
+    `<path d="M-75 -9.375 L75 -9.375" stroke="#1a1a1a"/></g>` +
+    `<g class="divider"><path d="M20 -9.375 L20 28.125" stroke="none" fill="#ffffff"/>` +
+    `<path d="M20 -9.375 L20 28.125" stroke="#1a1a1a"/></g>` +
+    `<g class="label attribute-type" transform="translate(-50,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">int</span></div></foreignObject></g>` +
+    `<g class="label attribute-name" transform="translate(40,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">id</span></div></foreignObject></g>` +
+    `<g class="label attribute-keys" transform="translate(200,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">PK</span></div></foreignObject></g>` +
+    `</g></svg>`;
+
+  const xOf = (svg: string, col: string): number =>
+    parseFloat(
+      new RegExp(`class="label attribute-${col}" transform="translate\\(([-\\d.]+),`).exec(svg)![1]
+    );
+
+  it("shrinks the box, dividers and name/type labels by the keys-column excess", () => {
+    const out = applyErShapeFixes(KC_SVG);
+    // delta = currentKeysW - desiredKeysW = 268 - 65 = 203.
+    // Keys re-anchored to boxLeft + KEYS_MARGIN = -248 + 12.5.
+    expect(xOf(out, "keys")).toBe(-235.5);
+    // Name/type shift left by delta: 40-203 and 200-203.
+    expect(xOf(out, "name")).toBe(-163);
+    expect(xOf(out, "type")).toBe(-3);
+    // The keys|name divider moves left by delta: 20-203, re-spanned to the box
+    // bottom (63.875) by fixEntityBoxes first.
+    expect(out).toContain("M-183 -9.375 L-183 63.875");
+    // Horizontal divider re-spans to the new right edge (248-203=45).
+    expect(out).toContain("M-248 -9.375 L45 -9.375");
+  });
+
+  it("is a no-op when the keys column is already tight", () => {
+    // Divider at x=-200 puts the keys column at 48px, under the 65px target, so
+    // nothing moves and the keys label stays at its post-reorder x (-50).
+    const svg = KC_SVG.replace(
+      'd="M20 -9.375 L20 28.125" stroke="#1a1a1a"',
+      'd="M-200 -9.375 L-200 28.125" stroke="#1a1a1a"'
+    );
+    const out = applyErShapeFixes(svg);
+    expect(xOf(out, "keys")).toBe(-50);
   });
 });
 
