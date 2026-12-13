@@ -326,18 +326,31 @@ all edges but re-route only the flipped one, so non-flipped edges can keep a
 stale anchor endpoint (huge-sample i65 ended 192.4px off, collapsing the
 _65/_66 parallel pair to 0.00px).
 
+`xminSweep` carries the plans/027 target-side gate. A target-end (end 1) flip
+that moves AWAY from the preferred side (`worse`) is only accepted when its
+penalty-adjusted cost does not rise above the current best (`xminAccepts`);
+preference-neutral flips and source-end flips stay crossing-first. Without the
+gate a crossing-saving flip was taken at any cost and overrode the preference
+(huge-sample i29: Person_PersonPhone top→bottom, cross 3→2, adj cost 6521 vs
+bestCost 3507). The gate refuses it, so the target stays on top; the same gate
+dropped the i17/i39/i52 top→left/top→bottom flips. Crossings rose 62→70 as the
+honest consequence — the rejected flips had been saving crossings at large cost.
+
 ---
 
 ## Current measured state (huge-sample test case, post-perf)
 
 - Scale: 68 entities / 90 relationships (`notes/huge-sample.mermaid`, 692 lines).
-- Crossings: **62** true crossings, all hop-arced (skip 0) — the diagram is dense
-  enough that most pairs cross once; hop arcs keep them visually clean.
-- Parallel violations: **36** runs below the 60px floor, worst gap **11.31px**
-  (i47×j78); corridor-locked pairs cannot be nudged further without cascading
-  box/route changes. The former 0.00px degenerate pair (_65/_66, stale fan
-  anchor) is fixed by the resync pass — i65 re-routed, drift 192.4px, crossings
-  4→3. `par-scan` is informational (always exits 0).
+- Crossings: **70** true crossings, all hop-arced (skip 0) — the diagram is dense
+  enough that most pairs cross once; hop arcs keep them visually clean. This is
+  up from 62: the plans/027 target-side gate refuses crossing-saving target-end
+  flips that move away from the preferred side at large cost (i29/i17/i39/i52),
+  which had been buying crossings at the price of the side preference.
+- Parallel violations: **24** runs below the 60px floor, worst gap **18.88px**
+  (was 36 runs / 11.31px before the gate); corridor-locked pairs cannot be nudged
+  further without cascading box/route changes. The former 0.00px degenerate pair
+  (_65/_66, stale fan anchor) is fixed by the resync pass — i65 re-routed, drift
+  192.4px, crossings 4→3. `par-scan` is informational (always exits 0).
 - Render wall time: **~10.1s** headless (virtual-time-budget=600000), of which
   ~3s is mermaid.render + ELK and ~7s is `applyErShapeFixes` (routeRelationships
   ≈ 98% of that). A* counters: ~2100 calls (2083 baseline + 19 resync re-routes)
@@ -345,4 +358,4 @@ _65/_66 parallel pair to 0.00px).
 - The app no longer freezes during the render: post-processing runs in a Web
   Worker (`src/lib/er-worker.ts`) with an inline fallback, and the toolbar shows
   a "Rendering…" badge while it runs.
-- Suite: 118 tests / 9 files green; `tsc --noEmit` and `vite build` clean.
+- Suite: 119 tests / 9 files green; `tsc --noEmit` and `vite build` clean.

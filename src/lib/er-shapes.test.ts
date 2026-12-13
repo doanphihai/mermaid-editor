@@ -33,6 +33,7 @@ import {
   nudgeParallel,
   targetSideOrder,
   targetSideRank,
+  xminAccepts,
   type Side,
   type GBox,
 } from "./er-shapes";
@@ -804,6 +805,29 @@ describe("target side preference", () => {
     expect(endY).toBeCloseTo(71.875, 1); // attached to the preferred top edge
     expect(endX).toBeCloseTo(150, 1); // centred on the top edge
     expect(endY).not.toBeCloseTo(163.875, 1); // NOT left on the bottom edge
+  });
+
+  it("gates an xmin flip away from the preferred side on penalty-adjusted cost", () => {
+    // plans/027 side-bug regression (huge-sample i29): the xmin sweep flipped
+    // Person_PersonPhone's target top→bottom to save one crossing at +2414 raw
+    // cost, because the preference penalty only broke equal-crossing ties. The
+    // sweep now rejects a target-end flip AWAY from its preferred side unless the
+    // penalty-adjusted cost also fails to rise (see xminAccepts). These are the
+    // exact i29 numbers: current side top (rank 0, burden 0) so bestCost=3507;
+    // the bottom flip (rank 3, burden 600) routes at raw 5921 → adj 6521, and
+    // saves one crossing (3→2). Pre-gate the crossing branch took it; the gate
+    // refuses because 6521 > 3507, so the target stays on top.
+    expect(xminAccepts(true, 2, 3, 6521, 3507)).toBe(false); // i29: gated out
+    // A preference-neutral flip is accepted on any crossing decrease, however
+    // costly — crossings stay P0 for the source end and neutral target flips.
+    expect(xminAccepts(false, 2, 3, 999999, 3507)).toBe(true);
+    // A worse flip that pays for itself (adj cost not above bestCost) is kept.
+    expect(xminAccepts(true, 2, 3, 3400, 3507)).toBe(true);
+    // Equal-crossing candidates need a strict cost decrease, worse or not.
+    expect(xminAccepts(true, 3, 3, 3500, 3507)).toBe(true);
+    expect(xminAccepts(false, 3, 3, 3600, 3507)).toBe(false);
+    // No crossing change and no cost gain is never taken.
+    expect(xminAccepts(true, 3, 3, 3507, 3507)).toBe(false);
   });
 });
 

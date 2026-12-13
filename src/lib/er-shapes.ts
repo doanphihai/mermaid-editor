@@ -491,6 +491,25 @@ export function targetSideRank(side: Side, fromLeft: boolean): number {
   return targetSideOrder(fromLeft).indexOf(side);
 }
 
+/// xminSweep acceptance predicate. `worse` marks a target-end flip that moves
+/// away from the preferred side (plans/027 side preference). A crossing-saving
+/// flip is accepted when it does not raise the penalty-adjusted cost; a
+/// preference-neutral flip is accepted on any crossing decrease; equal-crossing
+/// candidates are accepted only on a strict cost decrease. Extracted as a pure
+/// function so the gate is unit-testable without a geometric fixture (the huge
+/// sample's i29 top→bottom, cross 3→2, adj cost 6521 vs bestCost 3507 is the
+/// regression case: gated out, so the target stays on top).
+export function xminAccepts(
+  worse: boolean,
+  xc: number,
+  bestCross: number,
+  c: number,
+  bestCost: number,
+): boolean {
+  return (xc < bestCross && (!worse || c <= bestCost + 1e-6)) ||
+    (xc === bestCross && c < bestCost - 1e-6);
+}
+
 /// Point on `box`'s `side` edge at distance `off` from that edge's start
 /// (left/top corner for horizontal edges, top/left corner for vertical edges).
 function sidePoint(box: GBox, side: Side, off: number): Pt {
@@ -2689,7 +2708,11 @@ function routeRelationships(svg: string): string {
   // observable_site->chunk_site because its crossing-free left exit was
   // longer). This pass therefore flips an endpoint's side only when the REAL
   // crossing count strictly decreases, ties broken by `routeCost`, re-routing
-  // with the real A* router against the other edges' current polylines.
+  // with the real A* router against the other edges' current polylines. A
+  // target-end flip AWAY from its preferred side must additionally keep the
+  // penalty-adjusted cost from rising (plans/027 side bug: huge-sample i29
+  // flipped Person_PersonPhone's target top→bottom to save one crossing at
+  // +2414 raw cost because the preference only broke equal-crossing ties).
   const xminSweep = (passes: number = XMIN_PASSES): void => {
     for (let pass = 0; pass < passes; pass++) {
       let improved = false;
@@ -2701,8 +2724,10 @@ function routeRelationships(svg: string): string {
         for (let end = 0; end < 2; end++) {
           const cur = arranged[i][end];
           if (!cur) continue;
-          // Target endpoint (end 1) carries the side-preference penalty; it only
-          // breaks ties between equal-crossing candidates, so crossings stay P0.
+          // Target endpoint (end 1) carries the side-preference penalty: it breaks
+          // ties between equal-crossing candidates AND gates flips away from the
+          // preferred side (see acceptance below), so crossings stay P0 for the
+          // source end and for preference-neutral target flips.
           const prefOf = (side: Side) =>
             end === 1 ? SIDE_PREF_PEN * targetSideRank(side, fromLeft) : 0;
           const obs = polys.filter((_, j) => j !== i && _.length);
@@ -2720,7 +2745,13 @@ function routeRelationships(svg: string): string {
             polys[i] = cand;
             const xc = crossingsOf(polys, i);
             polys[i] = saved;
-            if (xc < bestCross || (xc === bestCross && c < bestCost - 1e-6)) {
+            // A target-end flip away from its preferred side must pay for itself:
+            // the penalty-adjusted cost may not rise. Without this gate a flip
+            // that saves one crossing is accepted at any cost, which overrode the
+            // preference (huge-sample i29: top→bottom, cross 3→2, cost +2414).
+            const worse = end === 1 &&
+              targetSideRank(alt, fromLeft) > targetSideRank(cur.side, fromLeft);
+            if (xminAccepts(worse, xc, bestCross, c, bestCost)) {
               bestCross = xc; bestCost = c; bestSide = alt;
             }
           }
