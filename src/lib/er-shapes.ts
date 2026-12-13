@@ -502,12 +502,37 @@ function astarRoute(
 
   // Free cells: not strictly inside any obstacle. Stub endpoints are forced free
   // (they sit on their own endpoint box's inflated edge).
-  const free = new Uint8Array(nx * ny);
-  for (let ix = 0; ix < nx; ix++)
-    for (let iy = 0; iy < ny; iy++)
-      free[idx(ix, iy)] = rects.some((r) => pointInRect([X[ix], Y[iy]], r, GRID_EPS)) ? 0 : 1;
-  const si = idx(X.indexOf(s[0]), Y.indexOf(s[1]));
-  const ei = idx(X.indexOf(e[0]), Y.indexOf(e[1]));
+  //
+  // A rect blocks a contiguous column range × contiguous row range on the grid
+  // (X/Y are sorted and the inside test is strict), so instead of testing every
+  // cell against every rect — O(nx·ny·rects), the huge-sample bottleneck — we
+  // binary-search each rect's column/row extents and mark just that block. The
+  // blocked set is identical, so routes are unchanged.
+  const firstAbove = (arr: number[], v: number) => { // first i with arr[i] > v
+    let lo = 0, hi = arr.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] > v) hi = m; else lo = m + 1; }
+    return lo;
+  };
+  const lastBelow = (arr: number[], v: number) => { // last i with arr[i] < v, else -1
+    let lo = 0, hi = arr.length - 1, res = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (arr[m] < v) { res = m; lo = m + 1; } else hi = m - 1; }
+    return res;
+  };
+  const free = new Uint8Array(nx * ny).fill(1);
+  for (const r of rects) {
+    const ix0 = firstAbove(X, r.x0 + GRID_EPS);
+    const ix1 = lastBelow(X, r.x1 - GRID_EPS);
+    if (ix0 > ix1) continue;
+    const iy0 = firstAbove(Y, r.y0 + GRID_EPS);
+    const iy1 = lastBelow(Y, r.y1 - GRID_EPS);
+    if (iy0 > iy1) continue;
+    for (let ix = ix0; ix <= ix1; ix++)
+      for (let iy = iy0; iy <= iy1; iy++) free[iy * nx + ix] = 0;
+  }
+  const sxi = X.indexOf(s[0]), syi = Y.indexOf(s[1]);
+  const exi = X.indexOf(e[0]), eyi = Y.indexOf(e[1]);
+  const si = idx(sxi, syi);
+  const ei = idx(exi, eyi);
   free[si] = 1; free[ei] = 1;
 
   // Corridor escape: a stub tip can land inside a neighbouring box's standoff
@@ -558,8 +583,73 @@ function astarRoute(
   const bias = (mx: number, my: number) =>
     Math.abs((mx - s[0]) * ldy - (my - s[1]) * ldx) / ll;
 
-  const open: number[] = [st(X.indexOf(s[0]), Y.indexOf(s[1]), 4)];
-  g[open[0]] = 0;
+  // Indexed binary min-heap of open states keyed by (f, h, state index) — the
+  // exact order the old linear scan picked, so routes stay bit-identical, but
+  // pops are O(log n) instead of O(n). The linear scan was the huge-sample hang
+  // (plans/022): with ~200k states per call and ~2700 calls it is O(n^2).
+  // `pos` tracks each state's heap slot so a g-improvement can decrease-key in
+  // place — a plain duplicate-push would leave the stale entry mispositioned
+  // and pop a suboptimal state.
+  const heap: number[] = [];
+  const pos = new Int32Array(N).fill(-1);
+  const keyF = (u: number) => {
+    const c = Math.floor(u / 5);
+    return g[u] + h(c % nx, Math.floor(c / nx));
+  };
+  const heapLess = (a: number, b: number) => {
+    const fa = keyF(a), fb = keyF(b);
+    if (fa !== fb) return fa < fb;
+    const ca = Math.floor(a / 5), cb = Math.floor(b / 5);
+    const ha = h(ca % nx, Math.floor(ca / nx));
+    const hb = h(cb % nx, Math.floor(cb / nx));
+    if (ha !== hb) return ha < hb;
+    return a < b;
+  };
+  const swap = (i: number, j: number) => {
+    const t = heap[i]; heap[i] = heap[j]; heap[j] = t;
+    pos[heap[i]] = i; pos[heap[j]] = j;
+  };
+  const siftUp = (start: number) => {
+    let i = start;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!heapLess(heap[i], heap[p])) break;
+      swap(i, p);
+      i = p;
+    }
+  };
+  const siftDown = () => {
+    let i = 0;
+    for (;;) {
+      const l = 2 * i + 1, r = l + 1;
+      let m = i;
+      if (l < heap.length && heapLess(heap[l], heap[m])) m = l;
+      if (r < heap.length && heapLess(heap[r], heap[m])) m = r;
+      if (m === i) break;
+      swap(i, m);
+      i = m;
+    }
+  };
+  const heapPush = (v: number) => {
+    if (pos[v] !== -1) { siftUp(pos[v]); return; } // decrease-key in place
+    pos[v] = heap.length;
+    heap.push(v);
+    siftUp(heap.length - 1);
+  };
+  const heapPop = () => {
+    const top = heap[0];
+    pos[top] = -1;
+    const last = heap.pop()!;
+    if (heap.length) {
+      heap[0] = last;
+      pos[last] = 0;
+      siftDown();
+    }
+    return top;
+  };
+  const startState = st(sxi, syi, 4);
+  g[startState] = 0;
+  heapPush(startState);
 
   // Bounding boxes of the obstacle polylines, expanded by EDGE_CLEAR, so the
   // per-step penalty can skip distant obstacles cheaply.
@@ -572,22 +662,12 @@ function astarRoute(
     return [x0 - EDGE_CLEAR, y0 - EDGE_CLEAR, x1 + EDGE_CLEAR, y1 + EDGE_CLEAR];
   });
 
-  while (open.length) {
-    // Pick the lowest-f open state (tie: lower h, then smaller index).
-    let bi = 0, bf = Infinity, bh = Infinity;
-    for (let k = 0; k < open.length; k++) {
-      const u = open[k];
-      const cell = Math.floor(u / 5);
-      const ix = cell % nx, iy = Math.floor(cell / nx);
-      const fh = g[u] + h(ix, iy);
-      if (fh < bf || (fh === bf && h(ix, iy) < bh) || (fh === bf && h(ix, iy) === bh && u < open[bi])) {
-        bf = fh; bh = h(ix, iy); bi = k;
-      }
-    }
-    const u = open.splice(bi, 1)[0];
+  while (heap.length) {
+    // Lowest-f open state (tie: lower h, then smaller index) — heapPop.
+    const u = heapPop();
     const cell = Math.floor(u / 5), d = u % 5;
     const ix = cell % nx, iy = Math.floor(cell / nx);
-    if (ix === X.indexOf(e[0]) && iy === Y.indexOf(e[1])) {
+    if (ix === exi && iy === eyi) {
       // Reconstruct.
       const pts: Pt[] = [];
       let cur = u;
@@ -624,7 +704,7 @@ function astarRoute(
       const v = st(jx, jy, nd);
       if (cost < g[v]) {
         g[v] = cost; from[v] = u; dirFrom[v] = nd;
-        open.push(v);
+        heapPush(v);
       }
     }
   }
