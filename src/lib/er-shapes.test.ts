@@ -345,6 +345,34 @@ describe("marker size, label placement, paint order", () => {
     expect(tag).toContain('d="M10,9 L0,9 M10,9 L0,4 M10,9 L0,14"');
   });
 
+  it("redraws oneOrMoreEnd as a trident WITHOUT the circle (plans/021)", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
+      `<marker id="er_a_oneOrMoreEnd" refX="45" refY="18" markerWidth="33.75" markerHeight="27" orient="auto">` +
+      `<path d="M3,9 L3,27 M9,18 Q27,0 45,18 Q27,36 9,18"></path></marker>` +
+      `</defs></svg>`;
+    const out = applyErShapeFixes(svg);
+    const tag = /<marker id="er_a_oneOrMoreEnd"[^>]*>[\s\S]*?<\/marker>/.exec(out)![0];
+    // Same compact tip-anchored trident as zeroOrMoreEnd, but no circle.
+    expect(tag).toContain('refX="23"');
+    expect(tag).toContain('viewBox="0 0 23 18"');
+    expect(tag).toContain('d="M13,9 L23,9 M13,9 L23,4 M13,9 L23,14"');
+    expect(tag).not.toContain('<circle');
+  });
+
+  it("redraws oneOrMoreStart as a mirrored circle-less trident (plans/021)", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
+      `<marker id="er_a_oneOrMoreStart" refX="12" refY="18" markerWidth="33.75" markerHeight="27" orient="auto">` +
+      `<path d="M0,9 L0,27 M6,18 Q24,0 42,18 Q24,36 6,18"></path></marker>` +
+      `</defs></svg>`;
+    const out = applyErShapeFixes(svg);
+    const tag = /<marker id="er_a_oneOrMoreStart"[^>]*>[\s\S]*?<\/marker>/.exec(out)![0];
+    expect(tag).toContain('refX="0"');
+    expect(tag).toContain('d="M10,9 L0,9 M10,9 L0,4 M10,9 L0,14"');
+    expect(tag).not.toContain('<circle');
+  });
+
   /// An edge label whose transform drifted (mermaid positions labels on the
   /// ORIGINAL curve; our rerouting rewrites it) plus a broken translate.
   const LABEL_SVG =

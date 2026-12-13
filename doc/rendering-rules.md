@@ -234,13 +234,19 @@ glyph renders at a fixed, reference-like pixel size regardless of stroke width.
 refX/refY are in viewBox units, so the anchor (the line endpoint) is preserved
 (plans/006).
 
-### R5.2 Trident `--o{` marker
-`redrawZeroOrMoreMarkers` redraws `--o{` as a trident with an opaque white-filled
-circle and tip-anchored geometry, with the trident part twice as long as the
-default (prongs 10 units; end viewBox `0 0 23 18`, refX=23, circle cx=7 r=6, hub
-x=13, tip x=23; start mirrored). It runs **before** `scaleMarkers`, which skips
-these markers. `ER_CSS` fills the circle `#fff` so the connector line visibly
-ENDS at the circle (plans/014, 015).
+### R5.2 Trident `--o{` and `--|{` markers
+`redrawTridentMarkers` redraws both crow's-foot "many" markers as a trident with
+tip-anchored geometry, the trident part twice as long as the default (prongs 10
+units; end viewBox `0 0 23 18`, refX=23, hub x=13, tip x=23; start mirrored
+refX=0, hub x=10):
+- `--o{` (zeroOrMore) keeps the opaque white-filled circle (cx=7 r=6 on the end
+  variant) so the connector line visibly ENDS at the circle (plans/014, 015).
+- `--|{` (oneOrMore) gets the SAME trident geometry but WITHOUT the circle —
+  a bare trident, as the reference shows (plans/021).
+
+It runs **before** `scaleMarkers`, which skips both marker families (skip regex
+`/(zeroOrMore|oneOrMore)(End|Start)$/`). `ER_CSS` fills the zeroOrMore circle
+`#fff`.
 
 ### R5.3 Labels on / near the line
 `repositionEdgeLabels` places relationship labels on or near their connector,
@@ -290,7 +296,7 @@ non-ER SVGs):
 8. `groupEntities` — group by vertical level (R3.2)
 9. `routeRelationships` — the whole routing stack (R4.1–R4.6, R2.6)
 10. `repositionEdgeLabels` — labels on/near lines (R5.3)
-11. `redrawZeroOrMoreMarkers` — trident `--o{` (R5.2)
+11. `redrawTridentMarkers` — trident `--o{` + circle-less `--|{` (R5.2)
 12. `scaleMarkers` — proportional markers (R5.1)
 13. `liftEdgesAboveNodes` — edges above nodes (R6.3)
 14. `normalizeViewBox` — final viewBox (R6.3)

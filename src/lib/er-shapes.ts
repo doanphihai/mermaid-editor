@@ -2523,47 +2523,56 @@ function reorderAttributeColumns(svg: string): string {
   return out;
 }
 
-/// Redraw mermaid's zeroOrMore (`--o{`) markers as a compact three-prong
-/// crow's-foot trident with an opaque circle (plans/014). Fixes two defects in
-/// the native glyph:
-///   1. Shape — mermaid's zeroOrMore is a lens/eye plus a DETACHED circle, not
-///      the trident the reference renders show. Replaced with a circle and three
-///      prongs fanning from the circle edge toward the entity.
-///   2. Anchoring — the native glyph is 57 units wide with refX at the lens tip,
-///      so its circle trails ~36px back along the line and a short final stub
-///      never reaches it; the line runs under the circle and through the glyph.
-///      The redrawn glyph is 23 units and refX sits at the trident TIP, so the
-///      whole glyph trails BEHIND the endpoint: the line ends at the box and the
-///      circle sits on the line, prongs beyond it. The three prongs are 10 units
-///      long (2x the initial 5) so the crow's foot reads clearly at render size.
-/// The circle is filled white (ER_CSS `.marker.zeroOrMore circle`) so it occludes
-/// the line instead of letting it show through. scaleMarkers skips these markers
-/// (id ends in zeroOrMoreEnd/Start) so its generic rescale/re-anchor does not
-/// clobber this geometry.
-function redrawZeroOrMoreMarkers(svg: string): string {
+/// Redraw mermaid's crow's-foot "many" markers as compact three-prong tridents:
+/// zeroOrMore (`--o{`) keeps an opaque white circle at the hub; oneOrMore
+/// (`--|{`) is the same trident WITHOUT the circle (plans/014, 021). Fixes two
+/// defects in the native glyphs:
+///   1. Shape — mermaid's zeroOrMore is a lens/eye plus a DETACHED circle, and
+///      oneOrMore is a bar plus a lens, not the trident the reference renders.
+///      Replaced with three prongs fanning from a hub toward the entity.
+///   2. Anchoring — the native glyphs are 45–57 units wide with refX at the
+///      glyph tip, so the body trails ~36px back along the line and a short
+///      final stub never reaches it; the line runs under the glyph. The redrawn
+///      glyph is 23 units and refX sits at the trident TIP, so the whole glyph
+///      trails BEHIND the endpoint: the line ends at the box and the glyph sits
+///      on the line, prongs beyond it. The three prongs are 10 units long (2x
+///      the initial 5) so the crow's foot reads clearly at render size.
+/// The zeroOrMore circle is filled white (ER_CSS `.marker.zeroOrMore circle`) so
+/// it occludes the line instead of letting it show through. scaleMarkers skips
+/// these markers (id ends in zeroOrMore/oneOrMore End/Start) so its generic
+/// rescale/re-anchor does not clobber this geometry.
+function redrawTridentMarkers(svg: string): string {
   return svg.replace(
     /<marker\b([^>]*)>[\s\S]*?<\/marker>/g,
     (full, attrs: string) => {
       const idm = /id="([^"]*)"/.exec(attrs);
       const id = idm ? idm[1] : '';
-      const isEnd = /zeroOrMoreEnd$/.test(id);
-      const isStart = /zeroOrMoreStart$/.test(id);
-      if (!isEnd && !isStart) return full;
+      const isZeroEnd = /zeroOrMoreEnd$/.test(id);
+      const isZeroStart = /zeroOrMoreStart$/.test(id);
+      const isOneEnd = /oneOrMoreEnd$/.test(id);
+      const isOneStart = /oneOrMoreStart$/.test(id);
+      if (!isZeroEnd && !isZeroStart && !isOneEnd && !isOneStart) return full;
       const cls = /class="([^"]*)"/.exec(attrs);
       const clsAttr = cls ? ` class="${cls[1]}"` : '';
       // End: trident tip at the endpoint (refX=23), glyph trails back along the
-      // line; circle x=1..13, prongs fan from the circle edge (x=13) to the tip
-      // (x=23) — prongs are 10 units (2x the original 5). Start: mirrored
-      // (refX=0, circle x=10..22, prongs fan from x=10 back to x=0).
+      // line; prongs fan from the hub (x=13) to the tip (x=23) — 10 units
+      // (2x the original 5). Start: mirrored (refX=0, prongs fan from x=10
+      // back to x=0). zeroOrMore (`--o{`) keeps its white-filled circle;
+      // oneOrMore (`--|{`) is the same trident WITHOUT the circle.
+      const isEnd = isZeroEnd || isOneEnd;
+      const withCircle = isZeroEnd || isZeroStart;
       const refX = isEnd ? 23 : 0;
       const circleCx = isEnd ? 7 : 16;
       const hubX = isEnd ? 13 : 10;
       const tipX = isEnd ? 23 : 0;
       const d = `M${hubX},9 L${tipX},9 M${hubX},9 L${tipX},4 M${hubX},9 L${tipX},14`;
+      const circle = withCircle
+        ? `<circle cx="${circleCx}" cy="9" r="6" fill="#ffffff"></circle>`
+        : '';
       return (
         `<marker id="${id}"${clsAttr} refX="${refX}" refY="9" markerWidth="23" markerHeight="18" ` +
         `viewBox="0 0 23 18" orient="auto" markerUnits="userSpaceOnUse">` +
-        `<circle cx="${circleCx}" cy="9" r="6" fill="#ffffff"></circle>` +
+        circle +
         `<path d="${d}" fill="none"></path>` +
         `</marker>`
       );
@@ -2580,10 +2589,10 @@ function redrawZeroOrMoreMarkers(svg: string): string {
 /// edge lands on the anchor instead of straddling it.
 function scaleMarkers(svg: string): string {
   return svg.replace(/<marker\b([^>]*)>([\s\S]*?)<\/marker>/g, (full, attrs: string, inner: string) => {
-    // zeroOrMore markers are redrawn by redrawZeroOrMoreMarkers with their own
-    // compact trident geometry and anchoring; leave them untouched here.
+    // zeroOrMore/oneOrMore markers are redrawn by redrawTridentMarkers with
+    // their own compact trident geometry and anchoring; leave them untouched.
     const idm0 = /id="([^"]*)"/.exec(attrs);
-    if (idm0 && /zeroOrMore(End|Start)$/.test(idm0[1])) return full;
+    if (idm0 && /(zeroOrMore|oneOrMore)(End|Start)$/.test(idm0[1])) return full;
     const w = /markerWidth="([\d.]+)"/.exec(attrs);
     const h = /markerHeight="([\d.]+)"/.exec(attrs);
     if (!w || !h) return full;
@@ -2748,44 +2757,68 @@ export function stripErNotes(source: string): string {
 ///
 /// No-op for non-ER diagrams (anything whose root lacks the `erDiagram` class),
 /// so flowchart/sequence/etc. `.outer-path` nodes are never touched.
+/// Per-pass timing for the pipeline (plans/022 perf work). Appends to the same
+/// __RIPUP_LOG__ array the headless harness dumps into its DOM, so a render's
+/// wall time can be attributed to individual passes without a profiler. Also
+/// mirrors the last completed pass into document.title, which survives even a
+/// partial/crashed --dump-dom capture, so a hang can be localised to a pass.
+function passLog(name: string, ms: number): void {
+  const g = globalThis as { __RIPUP_LOG__?: string[] };
+  (g.__RIPUP_LOG__ ??= []).push(`pass ${name}: ${ms.toFixed(1)}ms`);
+  if (typeof document !== "undefined") document.title = `pass:${name}`;
+}
+
+/// Run `fn` and record its wall time under `name`.
+function timed<T>(name: string, fn: () => T): T {
+  const t0 = performance.now();
+  const out = fn();
+  passLog(name, performance.now() - t0);
+  return out;
+}
+
 export function applyErShapeFixes(svg: string): string {
   if (!/\berDiagram\b/.test(svg)) return svg;
+  const t0 = performance.now();
   // Pure label permutation (PK column first); geometry-independent, so it runs
   // before any box/edge pass.
-  let out = reorderAttributeColumns(svg);
+  let out = timed("reorderAttributeColumns", () => reorderAttributeColumns(svg));
   // Remove the empty comment-column labels before sizing boxes, so the content
   // extent (and thus the box width) reflects only keys|name|type.
-  out = dropEmptyCommentLabels(out);
-  out = fixEntityBoxes(out);
+  out = timed("dropEmptyCommentLabels", () => dropEmptyCommentLabels(out));
+  out = timed("fixEntityBoxes", () => fixEntityBoxes(out));
   // Shrink the over-wide keys column to its content and restore its text margin
   // (plans/015). Runs after fixEntityBoxes (clean dividers) and before
   // alignEntities, which re-snaps the centre shift the narrower boxes cause.
-  out = optimizeKeysColumn(out);
+  out = timed("optimizeKeysColumn", () => optimizeKeysColumn(out));
   // Snap near-aligned centres onto shared columns/rows (plans/010), then let
   // separateBoxes re-open any gap the snapping closed.
-  out = alignEntities(out);
-  out = separateBoxes(out);
+  out = timed("alignEntities", () => alignEntities(out));
+  out = timed("separateBoxes", () => separateBoxes(out));
   // Move entities to open connector corridors (plans/007 revision), re-settling
   // box-box overlaps between sweeps because a nudge can create one. Stops as
   // soon as a sweep moves nothing.
-  for (let p = 0; p < CORRIDOR_PASSES; p++) {
-    const next = clearCorridors(out);
-    const settled = next === out;
-    out = separateBoxes(next);
-    if (settled) break;
-  }
+  out = timed("corridorLoop", () => {
+    for (let p = 0; p < CORRIDOR_PASSES; p++) {
+      const next = clearCorridors(out);
+      const settled = next === out;
+      out = separateBoxes(next);
+      if (settled) break;
+    }
+    return out;
+  });
   // Group entities by vertical level and align their bottom/top sides to the
   // Miro reference layout (plans/019). Runs after the corridor loop so the boxes
   // are final, and before routing so the connectors (and the plan-017 side
   // search) see the grouped layout.
-  out = groupEntities(out);
-  out = routeRelationships(out);
-  out = repositionEdgeLabels(out);
-  // Redraw --o{ as a trident with opaque circle and tip-anchored geometry
-  // BEFORE scaleMarkers, which skips these markers (plans/014).
-  out = redrawZeroOrMoreMarkers(out);
-  out = scaleMarkers(out);
-  out = liftEdgesAboveNodes(out);
-  out = normalizeViewBox(out);
+  out = timed("groupEntities", () => groupEntities(out));
+  out = timed("routeRelationships", () => routeRelationships(out));
+  out = timed("repositionEdgeLabels", () => repositionEdgeLabels(out));
+  // Redraw --o{ / --|{ as tip-anchored tridents (o{ keeps its opaque circle,
+  // |{ has none) BEFORE scaleMarkers, which skips these markers (plans/014, 021).
+  out = timed("redrawTridentMarkers", () => redrawTridentMarkers(out));
+  out = timed("scaleMarkers", () => scaleMarkers(out));
+  out = timed("liftEdgesAboveNodes", () => liftEdgesAboveNodes(out));
+  out = timed("normalizeViewBox", () => normalizeViewBox(out));
+  passLog("TOTAL", performance.now() - t0);
   return out;
 }
