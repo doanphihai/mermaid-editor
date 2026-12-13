@@ -13,7 +13,7 @@ let initialized = false;
 /// the options passed on THAT call — it does not keep the previous call's
 /// values. So every initialize (including the per-render layout switch below)
 /// must carry the complete config; a bare `{ layout }` call would otherwise
-/// wipe themeVariables (grayscale palette + Noto Sans font) set earlier.
+/// wipe themeVariables (grayscale palette + JetBrains Mono font) set earlier.
 function mermaidConfig(layout: "elk" | "dagre") {
   return {
     startOnLoad: false,
@@ -21,10 +21,10 @@ function mermaidConfig(layout: "elk" | "dagre") {
     theme: "default" as const,
     // Grayscale theme variables so every diagram type (especially ER) matches
     // the reference renders in screenshots/Rendering/. See plans/002. The
-    // fontFamily puts all diagram text in Noto Sans (bundled via @fontsource).
+    // fontFamily puts all diagram text in JetBrains Mono (bundled via @fontsource).
     // The top-level fontFamily additionally feeds the --mermaid-font-family
     // CSS variable mermaid emits; both must be set or trebuchet leaks through.
-    fontFamily: '"Noto Sans", sans-serif',
+    fontFamily: '"JetBrains Mono", monospace',
     themeVariables: ER_THEME_VARIABLES,
     layout,
   };

@@ -84,7 +84,11 @@ const VIEWBOX_PADDING = 8;
 /// from every entity box it does NOT attach to, so lines never skim or cross a
 /// box. The two boxes a connector DOES attach to are expanded by only
 /// `ENDPOINT_CLEAR`, because the line must land on their border.
-const STANDOFF = 16;
+/// Raised 16 -> 28 (plans/013): at 16 a connector could still "hug" a box side
+/// (run flush along it at the standoff floor), e.g. flight_chunk->plume up
+/// chunk_site's left edge. 28 keeps a visible gap so no line reads as attached
+/// to a box it does not connect to.
+const STANDOFF = 28;
 
 /// Clearance kept from the two boxes a connector attaches to. The attachment
 /// point (and its crow's-foot marker) touches the border; the rest of the line

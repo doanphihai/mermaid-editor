@@ -20,8 +20,8 @@ import type { MermaidThemeVariables } from "./mermaid-types";
 /// themeVariables applied to every mermaid render so all diagram types stay
 /// in the same grayscale language as the ER reference.
 export const ER_THEME_VARIABLES: MermaidThemeVariables = {
-  // Render all diagram text in Noto Sans (bundled via @fontsource in main.tsx).
-  fontFamily: '"Noto Sans", sans-serif',
+  // Render all diagram text in JetBrains Mono (bundled via @fontsource in main.tsx).
+  fontFamily: '"JetBrains Mono", monospace',
   background: "#ffffff",
   mainBkg: "#ffffff",
   nodeBorder: "#1a1a1a",
