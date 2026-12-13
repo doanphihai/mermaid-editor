@@ -150,6 +150,25 @@ describe("Editor file load/save", () => {
     m.dispose();
   });
 
+  it("preserves the file's CRLF line endings on save", async () => {
+    // A CRLF file: CodeMirror buffers it as LF, but the write must re-apply
+    // CRLF so an untouched round-trip is byte-identical (the "invisible
+    // characters" regression).
+    const crlf = SAMPLE.replace(/\n/g, "\r\n");
+    readMock.mockResolvedValueOnce(crlf);
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    // The buffer shown in the editor is the LF-normalised form.
+    expect(m.textarea().value).toBe(SAMPLE);
+    edit(m, SAMPLE + "C[x]\n");
+    await act(async () => { m.saveButton().click(); });
+    expect(saveMock).toHaveBeenCalledWith(
+      PATH,
+      (SAMPLE + "C[x]\n").replace(/\n/g, "\r\n")
+    );
+    m.dispose();
+  });
+
   it("Open… forwards the picked path", async () => {
     pickMock.mockResolvedValue("D:\\other\\b.mmd");
     const m = mount();

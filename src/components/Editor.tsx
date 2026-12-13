@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { readDiagram, saveDiagram } from "../lib/tauri";
 import { pickMermaidFile, baseNameOf } from "../lib/filedialog";
+import { detectEol, toEol, type Eol } from "../lib/eol";
 import { exportSvg } from "../lib/mermaid";
 import { log, describeSource } from "../lib/logger";
 import { clampSplitPct } from "../lib/viewport";
@@ -37,6 +38,10 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
   const [splitPct, setSplitPct] = useState(50);
   const [dragging, setDragging] = useState(false);
   const splitRef = useRef<HTMLDivElement>(null);
+  /// Line-ending style of the file as loaded. CodeMirror normalises the buffer
+  /// to LF; we re-apply this on every write so an untouched file round-trips
+  /// byte-identical (see lib/eol.ts).
+  const eolRef = useRef<Eol>("\n");
 
   const onDividerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -67,6 +72,8 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
     readDiagram(path)
       .then((s) => {
         log("editor: loaded " + describeSource(s));
+        // Remember the file's line endings before CodeMirror normalises them.
+        eolRef.current = detectEol(s);
         setSource(s);
         setDirty(false);
         setStatus("idle");
@@ -83,7 +90,8 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
   const doSave = useCallback(async (src: string, p: string) => {
     setStatus("saving");
     try {
-      await saveDiagram(p, src);
+      // Re-apply the file's original line endings (CodeMirror buffers in LF).
+      await saveDiagram(p, toEol(src, eolRef.current));
       setDirty(false);
       setStatus("saved");
       setError(null);
@@ -115,7 +123,7 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
       const p = pendingRef.current;
       if (p.dirty && p.path) {
         log("editor: flush pending save path=" + p.path);
-        saveDiagram(p.path, p.source).catch((e) =>
+        saveDiagram(p.path, toEol(p.source, eolRef.current)).catch((e) =>
           log("editor: flush ERROR " + String(e))
         );
       }
