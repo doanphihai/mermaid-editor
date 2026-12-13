@@ -27,6 +27,7 @@ import {
   arrangeCost,
   arrangeProxy,
   fanOffsets,
+  groupEntities,
   type Side,
   type GBox,
 } from "./er-shapes";
@@ -716,5 +717,111 @@ describe("rearrangeSides", () => {
     expect(crossings(boxes, rels, defaults)).toBe(0);
     const arranged = rearrangeSides(boxes, rels, defaults);
     expect(arranged).toEqual(defaults);
+  });
+});
+
+/// groupEntities (plans/019) aligns each named group to a shared bottom/top
+/// level: the mean of the members' current aligning edges, clamped so every
+/// member keeps GAP_Y (121) from x-overlapping boxes above/below it. These tests
+/// drive it directly on the node() fixture (150x56.25 local boxes) and once
+/// through the full pipeline.
+describe("groupEntities", () => {
+  /// Global rect of the node group for entity `name` (translate + the fixture's
+  /// local box, which is SMALL_BOX: -75..75 x -28.125..28.125).
+  const rectOf = (svg: string, name: string): [number, number, number, number] => {
+    const re = new RegExp(
+      `<g class="node" id="er-entity-${name}-0" transform="translate\\(([-\\d.]+)[,\\s]+([-\\d.]+)\\)">`
+    );
+    const m = re.exec(svg);
+    if (!m) throw new Error(`node ${name} not found`);
+    const tx = parseFloat(m[1]), ty = parseFloat(m[2]);
+    return [tx - 75, ty - 28.125, tx + 75, ty + 28.125];
+  };
+
+  it("aligns a bottom group to the mean of their bottoms", () => {
+    // Three bottom-aligned members at different levels, no obstacles: the shared
+    // level is the mean (156.25), so A moves down 100 and C up 100.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 800 400">` +
+      node("er-entity-pp_line_view-0", 75, 28.125) +
+      node("er-entity-observable_site-0", 275, 128.125) +
+      node("er-entity-flight_chunk-0", 475, 228.125) +
+      `</svg>`;
+    const out = groupEntities(svg);
+    const a = rectOf(out, "pp_line_view");
+    const b = rectOf(out, "observable_site");
+    const c = rectOf(out, "flight_chunk");
+    expect(a[3]).toBeCloseTo(156.25, 6);
+    expect(b[3]).toBeCloseTo(156.25, 6);
+    expect(c[3]).toBeCloseTo(156.25, 6);
+  });
+
+  it("aligns a top group to the mean of their tops", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 800 400">` +
+      node("er-entity-pp_chunk_view-0", 75, 28.125) +
+      node("er-entity-chunk_wind-0", 275, 128.125) +
+      node("er-entity-plume-0", 475, 228.125) +
+      `</svg>`;
+    const out = groupEntities(svg);
+    const a = rectOf(out, "pp_chunk_view");
+    const b = rectOf(out, "chunk_wind");
+    const c = rectOf(out, "plume");
+    expect(a[1]).toBeCloseTo(100, 6);
+    expect(b[1]).toBeCloseTo(100, 6);
+    expect(c[1]).toBeCloseTo(100, 6);
+  });
+
+  it("clamps the level so a x-overlapping box below keeps the 121px gap", () => {
+    // Bottom group A/B with mean 106.25, but free box `deliverable` sits below A
+    // at top 211.875: hi = 211.875 - 121 = 90.875 < mean, so the level clamps to
+    // 90.875 and the A..deliverable gap is exactly GAP_Y. B still aligns, and the
+    // free box never moves.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 800 400">` +
+      node("er-entity-pp_line_view-0", 75, 28.125) +
+      node("er-entity-observable_site-0", 275, 128.125) +
+      node("er-entity-deliverable-0", 75, 240) +
+      `</svg>`;
+    const out = groupEntities(svg);
+    const a = rectOf(out, "pp_line_view");
+    const b = rectOf(out, "observable_site");
+    const d = rectOf(out, "deliverable");
+    expect(a[3]).toBeCloseTo(90.875, 6);
+    expect(b[3]).toBeCloseTo(90.875, 6);
+    expect(d[1] - a[3]).toBeCloseTo(121, 6);
+    // Free entity untouched.
+    expect(d[1]).toBeCloseTo(211.875, 6);
+  });
+
+  it("leaves a group with x-overlapping members untouched", () => {
+    // Two bottom-group members whose x ranges overlap cannot share an edge, so
+    // the pass must not move either.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 800 400">` +
+      node("er-entity-pp_line_view-0", 75, 28.125) +
+      node("er-entity-observable_site-0", 150, 128.125) +
+      `</svg>`;
+    const out = groupEntities(svg);
+    expect(rectOf(out, "pp_line_view")).toEqual([0, 0, 150, 56.25]);
+    expect(rectOf(out, "observable_site")).toEqual([75, 100, 225, 156.25]);
+  });
+
+  it("aligns the group bottoms through the full pipeline", () => {
+    // Integration: three well-separated bottom-group members (x-disjoint, no
+    // obstacles) come out of applyErShapeFixes with equal bottoms, even though
+    // the earlier passes may have shifted them.
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 1200 600" style="max-width:1200px">` +
+      node("er-entity-pp_line_view-0", 103, 46) +
+      node("er-entity-observable_site-0", 503, 246) +
+      node("er-entity-flight_chunk-0", 903, 446) +
+      `</svg>`;
+    const out = applyErShapeFixes(svg);
+    const a = rectOf(out, "pp_line_view");
+    const b = rectOf(out, "observable_site");
+    const c = rectOf(out, "flight_chunk");
+    expect(a[3]).toBeCloseTo(b[3], 6);
+    expect(b[3]).toBeCloseTo(c[3], 6);
   });
 });

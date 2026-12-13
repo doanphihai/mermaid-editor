@@ -1649,6 +1649,123 @@ function refineRoutes(polys: Pt[][], routeOne: (i: number, obstacles: Pt[][]) =>
   }
 }
 
+/// plans/019: entity grouping by vertical level.
+///
+/// The Miro reference (`notes/big-er-core.svg`) groups entities by relatively
+/// the same vertical level and aligns each group by its bottom (or top) side,
+/// which keeps the connector fans tidy: pp_line_view / observable_site /
+/// flight_chunk share a bottom edge, pp_chunk_view / chunk_wind / plume share a
+/// top edge, and deliverable_chunk / deliverable_plume / deliverable_view share
+/// a top edge; flight_line stands alone and chunk_site / plume_site /
+/// deliverable are free. (The reference names the last group's first two
+/// entities `deliverable_chunk_site` / `deliverable_plume_site`; the current
+/// diagram uses the shorter names — see plans/019.)
+///
+/// Each group is moved to a shared level chosen as the mean of its members'
+/// current aligning edges, clamped to the interval where every member keeps at
+/// least GAP_Y of vertical clearance from every x-overlapping box above / below
+/// it, so the plan-010 minimum distances survive the move. An empty interval —
+/// or two members overlapping on x, so they cannot share an edge — leaves the
+/// group untouched. Boxes move by rewriting their group transform, exactly like
+/// alignEntities / separateBoxes.
+type GroupRule = { names: string[]; align: "bottom" | "top" };
+
+const GROUP_RULES: GroupRule[] = [
+  { names: ["pp_line_view", "observable_site", "flight_chunk"], align: "bottom" },
+  { names: ["pp_chunk_view", "chunk_wind", "plume"], align: "top" },
+  { names: ["deliverable_chunk", "deliverable_plume", "deliverable_view"], align: "top" },
+];
+
+export function groupEntities(svg: string): string {
+  type Item = {
+    name: string;
+    start: number;
+    end: number;
+    tr: Pt;
+    lb: [number, number, number, number];
+  };
+  const items: Item[] = [];
+  for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
+    const idm = /id="([^"]*)"/.exec(node.attrs);
+    const tr = translateOf(node.attrs);
+    const lb = outerPathLocalBBox(svg.slice(node.start, node.end));
+    if (!idm || !tr || !lb) continue;
+    const key = entityKey(idm[1]);
+    if (!key) continue;
+    items.push({ name: key.split("#")[0], start: node.start, end: node.end, tr, lb });
+  }
+  if (items.length < 2) return svg;
+
+  // Global rects, kept in sync as groups move.
+  const rect: [number, number, number, number][] = items.map((it) => [
+    it.tr[0] + it.lb[0], it.tr[1] + it.lb[1], it.tr[0] + it.lb[2], it.tr[1] + it.lb[3],
+  ]);
+
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const rule of GROUP_RULES) {
+    const members = items
+      .map((it, i) => ({ it, i }))
+      .filter(({ it }) => rule.names.includes(it.name));
+    if (members.length < 2) continue;
+
+    // Members must be horizontally disjoint: they share one edge, so any x
+    // overlap would stack two boxes on top of each other at the new level.
+    let disjoint = true;
+    for (let a = 0; a < members.length && disjoint; a++) {
+      for (let b = a + 1; b < members.length; b++) {
+        const ra = rect[members[a].i], rb = rect[members[b].i];
+        if (Math.min(ra[2], rb[2]) - Math.max(ra[0], rb[0]) > 0) disjoint = false;
+      }
+    }
+    if (!disjoint) continue;
+
+    // Feasible interval for the shared level: every member keeps >= GAP_Y from
+    // each x-overlapping box above / below it. For bottom alignment the member's
+    // top is level - h, so an obstacle above pushes level up by h as well; for
+    // top alignment the member's bottom is level + h, so an obstacle below
+    // pushes level down by h.
+    let lo = -Infinity;
+    let hi = Infinity;
+    for (const { i } of members) {
+      const h = rect[i][3] - rect[i][1];
+      for (let j = 0; j < items.length; j++) {
+        if (j === i || rule.names.includes(items[j].name)) continue;
+        const rj = rect[j];
+        const xOver = Math.min(rect[i][2], rj[2]) - Math.max(rect[i][0], rj[0]) > 0;
+        if (!xOver) continue;
+        if (rj[3] <= rect[i][1]) {
+          // j sits above i.
+          lo = Math.max(lo, rule.align === "bottom" ? rj[3] + GAP_Y + h : rj[3] + GAP_Y);
+        } else if (rj[1] >= rect[i][3]) {
+          // j sits below i.
+          hi = Math.min(hi, rule.align === "bottom" ? rj[1] - GAP_Y : rj[1] - GAP_Y - h);
+        }
+      }
+    }
+    if (lo > hi) continue;
+
+    // Target = mean of the current aligning edges, clamped into the interval.
+    let mean = 0;
+    for (const { i } of members) mean += rule.align === "bottom" ? rect[i][3] : rect[i][1];
+    mean /= members.length;
+    const level = Math.min(Math.max(mean, lo), hi);
+
+    for (const { it, i } of members) {
+      const edge = rule.align === "bottom" ? rect[i][3] : rect[i][1];
+      const dy = level - edge;
+      if (Math.abs(dy) < 0.001) continue;
+      const orig = svg.slice(it.start, it.end);
+      const next = orig.replace(
+        /transform="translate\(([-\d.]+)[,\s]+([-\d.]+)\)"/,
+        `transform="translate(${f(it.tr[0])}, ${f(it.tr[1] + dy)})"`
+      );
+      if (next !== orig) edits.push({ start: it.start, end: it.end, text: next });
+      rect[i][1] += dy; rect[i][3] += dy;
+    }
+  }
+  return applyEdits(svg, edits);
+}
+
 /// Snap every relationship line's endpoints onto entity edges and rebuild the
 /// line as straight/rounded-elbow segments, with two upgrades over the old
 /// midpoint snapping (see plans/006):
@@ -2203,6 +2320,11 @@ export function applyErShapeFixes(svg: string): string {
     out = separateBoxes(next);
     if (settled) break;
   }
+  // Group entities by vertical level and align their bottom/top sides to the
+  // Miro reference layout (plans/019). Runs after the corridor loop so the boxes
+  // are final, and before routing so the connectors (and the plan-017 side
+  // search) see the grouped layout.
+  out = groupEntities(out);
   out = routeRelationships(out);
   out = repositionEdgeLabels(out);
   // Redraw --o{ as a trident with opaque circle and tip-anchored geometry
