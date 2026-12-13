@@ -10,6 +10,7 @@ import {
   deleteDiagram,
   renameDiagram,
 } from "../lib/tauri";
+import { pickMermaidFile } from "../lib/filedialog";
 
 const SAMPLE = `flowchart TD
   A[Start] --> B{Decision}
@@ -19,9 +20,11 @@ const SAMPLE = `flowchart TD
 
 interface Props {
   onOpen: (meta: DiagramMeta) => void;
+  /// Open an arbitrary file from anywhere on disk (plan 018).
+  onOpenFile: (path: string) => void;
 }
 
-export function Home({ onOpen }: Props) {
+export function Home({ onOpen, onOpenFile }: Props) {
   const [folder, setFolder] = useState("");
   const [items, setItems] = useState<DiagramMeta[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +53,12 @@ export function Home({ onOpen }: Props) {
       setFolder(dir);
       await refresh(dir);
     }
+  };
+
+  /// Open any file on disk (not just workspace diagrams) in the editor.
+  const pickFile = async () => {
+    const path = await pickMermaidFile();
+    if (path) onOpenFile(path);
   };
 
   const newDiagram = async () => {
@@ -89,6 +98,7 @@ export function Home({ onOpen }: Props) {
         <h1>Mermaid Editor</h1>
         <div className="home-actions">
           <button className="primary" onClick={newDiagram}>New diagram</button>
+          <button onClick={pickFile}>Open file…</button>
           <button onClick={pickFolder}>Open folder…</button>
         </div>
       </header>

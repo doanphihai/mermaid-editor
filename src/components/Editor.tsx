@@ -1,22 +1,36 @@
 /// Main editor screen: split pane (code left, preview right) per screenshots.
-import { useEffect, useRef, useState } from "react";
+///
+/// File behaviour (plan 018): the buffer is loaded from `path` on mount, the
+/// manual Save button writes it back immediately, and an autosave fires
+/// 400 ms after the *last* edit (debounced). A pending dirty buffer is also
+/// flushed on unmount (← Home) and on `pagehide` (window close) so no edit
+/// is ever lost. "Open…" picks any file on disk via the native dialog.
+import { useCallback, useEffect, useRef, useState } from "react";
 import { readDiagram, saveDiagram } from "../lib/tauri";
+import { pickMermaidFile, baseNameOf } from "../lib/filedialog";
 import { exportSvg } from "../lib/mermaid";
 import { log, describeSource } from "../lib/logger";
 import { clampSplitPct } from "../lib/viewport";
 import { CodeEditor } from "./CodeEditor";
 import { Preview } from "./Preview";
 
+/// Autosave debounce: fire 400 ms after the last edit.
+export const AUTOSAVE_MS = 400;
+
 interface Props {
   path: string;
   name: string;
   onBack: () => void;
+  /// Swap the editor to another file (Open… button).
+  onOpenFile: (path: string) => void;
 }
 
-export function Editor({ path, name, onBack }: Props) {
+export function Editor({ path, name, onBack, onOpenFile }: Props) {
   const [source, setSource] = useState("");
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /// Toolbar save status: idle | saving | saved | error.
+  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   // Split-pane geometry: code pane width as a percentage of the split
   // container. The divider is pointer-captured so the drag keeps tracking
   // even when the pointer leaves the (thin) divider.
@@ -54,6 +68,8 @@ export function Editor({ path, name, onBack }: Props) {
       .then((s) => {
         log("editor: loaded " + describeSource(s));
         setSource(s);
+        setDirty(false);
+        setStatus("idle");
       })
       .catch((e) => {
         const m = String(e);
@@ -62,17 +78,60 @@ export function Editor({ path, name, onBack }: Props) {
       });
   }, [path]);
 
-  const save = async () => {
-    log("editor: save path=" + path + " " + describeSource(source));
+  /// Write `src` to `p` and update the status. Shared by the manual Save
+  /// button, the autosave timer and the unmount/pagehide flush.
+  const doSave = useCallback(async (src: string, p: string) => {
+    setStatus("saving");
     try {
-      await saveDiagram(path, source);
+      await saveDiagram(p, src);
       setDirty(false);
+      setStatus("saved");
       setError(null);
-      log("editor: saved ok");
+      log("editor: saved ok path=" + p + " " + describeSource(src));
     } catch (e) {
       const m = String(e);
-      log("editor: save ERROR " + m);
+      setStatus("error");
       setError(m);
+      log("editor: save ERROR " + m);
+    }
+  }, []);
+
+  // Autosave: re-arms on every edit, so the write fires 400 ms after the
+  // LAST keystroke of a burst (true debounce). The cleanup clears the timer
+  // when the buffer becomes clean or the component unmounts.
+  useEffect(() => {
+    if (!dirty || !path) return;
+    const t = setTimeout(() => void doSave(source, path), AUTOSAVE_MS);
+    return () => clearTimeout(t);
+  }, [dirty, source, path, doSave]);
+
+  // Flush a pending dirty buffer on unmount (← Home) and on pagehide
+  // (window close). The ref always holds the latest values, so the flush
+  // never writes a stale buffer. Fire-and-forget: unmount cannot await.
+  const pendingRef = useRef({ path, source, dirty });
+  pendingRef.current = { path, source, dirty };
+  useEffect(() => {
+    const flush = () => {
+      const p = pendingRef.current;
+      if (p.dirty && p.path) {
+        log("editor: flush pending save path=" + p.path);
+        saveDiagram(p.path, p.source).catch((e) =>
+          log("editor: flush ERROR " + String(e))
+        );
+      }
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, []);
+
+  const openFile = async () => {
+    const p = await pickMermaidFile();
+    if (p) {
+      log("editor: open-file " + p);
+      onOpenFile(p);
     }
   };
 
@@ -83,16 +142,26 @@ export function Editor({ path, name, onBack }: Props) {
     if (el) exportSvg(el, asPng, name);
   };
 
+  const fileName = baseNameOf(path) || name;
   return (
     <div className="editor">
       <header className="editor-toolbar">
         <button onClick={onBack}>← Home</button>
-        <span className="doc-name" title={path}>{name}.mmd</span>
-        {dirty && <span className="dirty">●</span>}
+        <button onClick={openFile} title="Open another file…">Open…</button>
+        <span className="doc-name" title={path}>{fileName}</span>
+        {dirty && <span className="dirty" title="unsaved changes">●</span>}
+        {status === "saving" && <span className="save-status">Saving…</span>}
+        {status === "saved" && !dirty && <span className="save-status ok">Saved</span>}
         <div className="spacer" />
         <button onClick={() => doExport(false)}>Export SVG</button>
         <button onClick={() => doExport(true)}>Export PNG</button>
-        <button className="primary" onClick={save} disabled={!dirty}>Save</button>
+        <button
+          className="primary"
+          onClick={() => void doSave(source, path)}
+          disabled={!dirty}
+        >
+          Save
+        </button>
       </header>
       {error && <div className="render-error">{error}</div>}
       <div className={"split" + (dragging ? " dragging" : "")} ref={splitRef}>
