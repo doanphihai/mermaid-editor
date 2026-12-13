@@ -29,3 +29,5 @@ Any decisions need to go through these steps:
 - Verify/Test
 
 Create git repos for this project. And commit often after features, fixs.
+
+New rules should be cross check with doc\rendering-rules.md and then it must be documented in the document as well.
