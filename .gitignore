@@ -42,3 +42,5 @@ tools/sample.svg
 
 # Node real-clock perf harness bundle (rebuild via esbuild; see tools/perf-node.mjs)
 tools/perf-entry.mjs
+
+test_diagrams/
