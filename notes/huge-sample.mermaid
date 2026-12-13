@@ -1,0 +1,693 @@
+erDiagram
+    Person_Address {
+        integer AddressID PK
+        varchar AddressLine1
+        varchar AddressLine2
+        varchar City
+        integer StateProvinceID FK
+        varchar PostalCode
+        text SpatialLocation
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_AddressType {
+        integer AddressTypeID PK
+        varchar Name
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_BillOfMaterials {
+        integer BillOfMaterialsID PK
+        integer ProductAssemblyID FK
+        integer ComponentID FK
+        timestamp StartDate
+        timestamp EndDate
+        char UnitMeasureCode FK
+        smallint BOMLevel
+        numeric PerAssemblyQty
+        timestamp ModifiedDate
+    }
+    Person_BusinessEntity {
+        integer BusinessEntityID PK
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_BusinessEntityAddress {
+        integer BusinessEntityID PK, FK
+        integer AddressID PK, FK
+        integer AddressTypeID PK, FK
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_BusinessEntityContact {
+        integer BusinessEntityID PK, FK
+        integer PersonID PK, FK
+        integer ContactTypeID PK, FK
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_ContactType {
+        integer ContactTypeID PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    Sales_CountryRegionCurrency {
+        varchar CountryRegionCode PK, FK
+        char CurrencyCode PK, FK
+        timestamp ModifiedDate
+    }
+    Person_CountryRegion {
+        varchar CountryRegionCode PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    Sales_CreditCard {
+        integer CreditCardID PK
+        varchar CardType
+        varchar CardNumber
+        smallint ExpMonth
+        smallint ExpYear
+        timestamp ModifiedDate
+    }
+    Production_Culture {
+        char CultureID PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    Sales_Currency {
+        char CurrencyCode PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    Sales_CurrencyRate {
+        integer CurrencyRateID PK
+        timestamp CurrencyRateDate
+        char FromCurrencyCode FK
+        char ToCurrencyCode FK
+        numeric AverageRate
+        numeric EndOfDayRate
+        timestamp ModifiedDate
+    }
+    Sales_Customer {
+        integer CustomerID PK
+        integer PersonID FK
+        integer StoreID FK
+        integer TerritoryID FK
+        varchar AccountNumber
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    HumanResources_Department {
+        smallint DepartmentID PK
+        varchar Name
+        varchar GroupName
+        timestamp ModifiedDate
+    }
+    Production_Document {
+        text DocumentNode PK
+        smallint DocumentLevel
+        varchar Title
+        integer Owner FK
+        boolean FolderFlag
+        varchar FileName
+        varchar FileExtension
+        char Revision
+        integer ChangeNumber
+        smallint Status
+        text DocumentSummary
+        bytea Document
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_EmailAddress {
+        integer BusinessEntityID PK, FK
+        integer EmailAddressID PK
+        varchar EmailAddress
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    HumanResources_Employee {
+        integer BusinessEntityID PK, FK
+        varchar NationalIDNumber
+        varchar LoginID
+        text OrganizationNode
+        smallint OrganizationLevel
+        varchar JobTitle
+        date BirthDate
+        char MaritalStatus
+        char Gender
+        date HireDate
+        boolean SalariedFlag
+        smallint VacationHours
+        smallint SickLeaveHours
+        boolean CurrentFlag
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    HumanResources_EmployeeDepartmentHistory {
+        integer BusinessEntityID PK, FK
+        smallint DepartmentID PK, FK
+        smallint ShiftID PK, FK
+        date StartDate PK
+        date EndDate
+        timestamp ModifiedDate
+    }
+    HumanResources_EmployeePayHistory {
+        integer BusinessEntityID PK, FK
+        timestamp RateChangeDate PK
+        numeric Rate
+        smallint PayFrequency
+        timestamp ModifiedDate
+    }
+    Production_Illustration {
+        integer IllustrationID PK
+        xml Diagram
+        timestamp ModifiedDate
+    }
+    HumanResources_JobCandidate {
+        integer JobCandidateID PK
+        integer BusinessEntityID FK
+        xml Resume
+        timestamp ModifiedDate
+    }
+    Production_Location {
+        smallint LocationID PK
+        varchar Name
+        numeric CostRate
+        numeric Availability
+        timestamp ModifiedDate
+    }
+    Person_Password {
+        integer BusinessEntityID PK, FK
+        varchar PasswordHash
+        varchar PasswordSalt
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_Person {
+        integer BusinessEntityID PK, FK
+        char PersonType
+        boolean NameStyle
+        varchar Title
+        varchar FirstName
+        varchar MiddleName
+        varchar LastName
+        varchar Suffix
+        integer EmailPromotion
+        xml AdditionalContactInfo
+        xml Demographics
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_PersonCreditCard {
+        integer BusinessEntityID PK, FK
+        integer CreditCardID PK, FK
+        timestamp ModifiedDate
+    }
+    Person_PersonPhone {
+        integer BusinessEntityID PK, FK
+        varchar PhoneNumber PK
+        integer PhoneNumberTypeID PK, FK
+        timestamp ModifiedDate
+    }
+    Person_PhoneNumberType {
+        integer PhoneNumberTypeID PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    Production_Product {
+        integer ProductID PK
+        varchar Name
+        varchar ProductNumber
+        boolean MakeFlag
+        boolean FinishedGoodsFlag
+        varchar Color
+        smallint SafetyStockLevel
+        smallint ReorderPoint
+        numeric StandardCost
+        numeric ListPrice
+        varchar Size
+        char SizeUnitMeasureCode FK
+        char WeightUnitMeasureCode FK
+        numeric Weight
+        integer DaysToManufacture
+        char ProductLine
+        char Class
+        char Style
+        integer ProductSubcategoryID FK
+        integer ProductModelID FK
+        timestamp SellStartDate
+        timestamp SellEndDate
+        timestamp DiscontinuedDate
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_ProductCategory {
+        integer ProductCategoryID PK
+        varchar Name
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_ProductCostHistory {
+        integer ProductID PK, FK
+        timestamp StartDate PK
+        timestamp EndDate
+        numeric StandardCost
+        timestamp ModifiedDate
+    }
+    Production_ProductDescription {
+        integer ProductDescriptionID PK
+        varchar Description
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_ProductDocument {
+        integer ProductID PK, FK
+        text DocumentNode PK, FK
+        timestamp ModifiedDate
+    }
+    Production_ProductInventory {
+        integer ProductID PK, FK
+        smallint LocationID PK, FK
+        varchar Shelf
+        smallint Bin
+        smallint Quantity
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_ProductListPriceHistory {
+        integer ProductID PK, FK
+        timestamp StartDate PK
+        timestamp EndDate
+        numeric ListPrice
+        timestamp ModifiedDate
+    }
+    Production_ProductModel {
+        integer ProductModelID PK
+        varchar Name
+        xml CatalogDescription
+        xml Instructions
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_ProductModelIllustration {
+        integer ProductModelID PK, FK
+        integer IllustrationID PK, FK
+        timestamp ModifiedDate
+    }
+    Production_ProductModelProductDescriptionCulture {
+        integer ProductModelID PK, FK
+        integer ProductDescriptionID PK, FK
+        char CultureID PK, FK
+        timestamp ModifiedDate
+    }
+    Production_ProductPhoto {
+        integer ProductPhotoID PK
+        bytea ThumbNailPhoto
+        varchar ThumbnailPhotoFileName
+        bytea LargePhoto
+        varchar LargePhotoFileName
+        timestamp ModifiedDate
+    }
+    Production_ProductProductPhoto {
+        integer ProductID PK, FK
+        integer ProductPhotoID PK, FK
+        boolean Primary
+        timestamp ModifiedDate
+    }
+    Production_ProductReview {
+        integer ProductReviewID PK
+        integer ProductID FK
+        varchar ReviewerName
+        timestamp ReviewDate
+        varchar EmailAddress
+        integer Rating
+        varchar Comments
+        timestamp ModifiedDate
+    }
+    Production_ProductSubcategory {
+        integer ProductSubcategoryID PK
+        integer ProductCategoryID FK
+        varchar Name
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Purchasing_ProductVendor {
+        integer ProductID PK, FK
+        integer BusinessEntityID PK, FK
+        integer AverageLeadTime
+        numeric StandardPrice
+        numeric LastReceiptCost
+        timestamp LastReceiptDate
+        integer MinOrderQty
+        integer MaxOrderQty
+        integer OnOrderQty
+        char UnitMeasureCode FK
+        timestamp ModifiedDate
+    }
+    Purchasing_PurchaseOrderDetail {
+        integer PurchaseOrderID PK, FK
+        integer PurchaseOrderDetailID PK
+        timestamp DueDate
+        smallint OrderQty
+        integer ProductID FK
+        numeric UnitPrice
+        numeric LineTotal
+        numeric ReceivedQty
+        numeric RejectedQty
+        numeric StockedQty
+        timestamp ModifiedDate
+    }
+    Purchasing_PurchaseOrderHeader {
+        integer PurchaseOrderID PK
+        smallint RevisionNumber
+        smallint Status
+        integer EmployeeID FK
+        integer VendorID FK
+        integer ShipMethodID FK
+        timestamp OrderDate
+        timestamp ShipDate
+        numeric SubTotal
+        numeric TaxAmt
+        numeric Freight
+        numeric TotalDue
+        timestamp ModifiedDate
+    }
+    Sales_SalesOrderDetail {
+        integer SalesOrderID PK, FK
+        integer SalesOrderDetailID PK
+        varchar CarrierTrackingNumber
+        smallint OrderQty
+        integer ProductID FK
+        integer SpecialOfferID FK
+        numeric UnitPrice
+        numeric UnitPriceDiscount
+        numeric LineTotal
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SalesOrderHeader {
+        integer SalesOrderID PK
+        smallint RevisionNumber
+        timestamp OrderDate
+        timestamp DueDate
+        timestamp ShipDate
+        smallint Status
+        boolean OnlineOrderFlag
+        varchar SalesOrderNumber
+        varchar PurchaseOrderNumber
+        varchar AccountNumber
+        integer CustomerID FK
+        integer SalesPersonID FK
+        integer TerritoryID FK
+        integer BillToAddressID FK
+        integer ShipToAddressID FK
+        integer ShipMethodID FK
+        integer CreditCardID FK
+        varchar CreditCardApprovalCode
+        integer CurrencyRateID FK
+        numeric SubTotal
+        numeric TaxAmt
+        numeric Freight
+        numeric TotalDue
+        varchar Comment
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SalesOrderHeaderSalesReason {
+        integer SalesOrderID PK, FK
+        integer SalesReasonID PK, FK
+        timestamp ModifiedDate
+    }
+    Sales_SalesPerson {
+        integer BusinessEntityID PK, FK
+        integer TerritoryID FK
+        numeric SalesQuota
+        numeric Bonus
+        numeric CommissionPct
+        numeric SalesYTD
+        numeric SalesLastYear
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SalesPersonQuotaHistory {
+        integer BusinessEntityID PK, FK
+        timestamp QuotaDate PK
+        numeric SalesQuota
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SalesReason {
+        integer SalesReasonID PK
+        varchar Name
+        varchar ReasonType
+        timestamp ModifiedDate
+    }
+    Sales_SalesTaxRate {
+        integer SalesTaxRateID PK
+        integer StateProvinceID FK
+        smallint TaxType
+        numeric TaxRate
+        varchar Name
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SalesTerritory {
+        integer TerritoryID PK
+        varchar Name
+        varchar CountryRegionCode FK
+        varchar Group
+        numeric SalesYTD
+        numeric SalesLastYear
+        numeric CostYTD
+        numeric CostLastYear
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SalesTerritoryHistory {
+        integer BusinessEntityID PK, FK
+        integer TerritoryID PK, FK
+        timestamp StartDate PK
+        timestamp EndDate
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_ScrapReason {
+        smallint ScrapReasonID PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    HumanResources_Shift {
+        smallint ShiftID PK
+        varchar Name
+        time StartTime
+        time EndTime
+        timestamp ModifiedDate
+    }
+    Purchasing_ShipMethod {
+        integer ShipMethodID PK
+        varchar Name
+        numeric ShipBase
+        numeric ShipRate
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_ShoppingCartItem {
+        integer ShoppingCartItemID PK
+        varchar ShoppingCartID
+        integer Quantity
+        integer ProductID FK
+        timestamp DateCreated
+        timestamp ModifiedDate
+    }
+    Sales_SpecialOffer {
+        integer SpecialOfferID PK
+        varchar Description
+        numeric DiscountPct
+        varchar Type
+        varchar Category
+        timestamp StartDate
+        timestamp EndDate
+        integer MinQty
+        integer MaxQty
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_SpecialOfferProduct {
+        integer SpecialOfferID PK, FK
+        integer ProductID PK, FK
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Person_StateProvince {
+        integer StateProvinceID PK
+        char StateProvinceCode
+        varchar CountryRegionCode FK
+        boolean IsOnlyStateProvinceFlag
+        varchar Name
+        integer TerritoryID FK
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Sales_Store {
+        integer BusinessEntityID PK, FK
+        varchar Name
+        integer SalesPersonID FK
+        xml Demographics
+        uuid rowguid
+        timestamp ModifiedDate
+    }
+    Production_TransactionHistory {
+        integer TransactionID PK
+        integer ProductID FK
+        integer ReferenceOrderID
+        integer ReferenceOrderLineID
+        timestamp TransactionDate
+        char TransactionType
+        integer Quantity
+        numeric ActualCost
+        timestamp ModifiedDate
+    }
+    Production_TransactionHistoryArchive {
+        integer TransactionID PK
+        integer ProductID
+        integer ReferenceOrderID
+        integer ReferenceOrderLineID
+        timestamp TransactionDate
+        char TransactionType
+        integer Quantity
+        numeric ActualCost
+        timestamp ModifiedDate
+    }
+    Production_UnitMeasure {
+        char UnitMeasureCode PK
+        varchar Name
+        timestamp ModifiedDate
+    }
+    Purchasing_Vendor {
+        integer BusinessEntityID PK, FK
+        varchar AccountNumber
+        varchar Name
+        smallint CreditRating
+        boolean PreferredVendorStatus
+        boolean ActiveFlag
+        varchar PurchasingWebServiceURL
+        timestamp ModifiedDate
+    }
+    Production_WorkOrder {
+        integer WorkOrderID PK
+        integer ProductID FK
+        integer OrderQty
+        integer StockedQty
+        smallint ScrappedQty
+        timestamp StartDate
+        timestamp EndDate
+        timestamp DueDate
+        smallint ScrapReasonID FK
+        timestamp ModifiedDate
+    }
+    Production_WorkOrderRouting {
+        integer WorkOrderID PK, FK
+        integer ProductID PK
+        smallint OperationSequence PK
+        smallint LocationID FK
+        timestamp ScheduledStartDate
+        timestamp ScheduledEndDate
+        timestamp ActualStartDate
+        timestamp ActualEndDate
+        numeric ActualResourceHrs
+        numeric PlannedCost
+        numeric ActualCost
+        timestamp ModifiedDate
+    }
+
+    Person_StateProvince ||--o{ Person_Address : "StateProvinceID"
+    Production_Product |o--o{ Production_BillOfMaterials : "ProductAssemblyID"
+    Production_Product ||--o{ Production_BillOfMaterials : "ComponentID"
+    Production_UnitMeasure ||--o{ Production_BillOfMaterials : "UnitMeasureCode"
+    Person_Address ||--o{ Person_BusinessEntityAddress : "AddressID"
+    Person_AddressType ||--o{ Person_BusinessEntityAddress : "AddressTypeID"
+    Person_BusinessEntity ||--o{ Person_BusinessEntityAddress : "BusinessEntityID"
+    Person_Person ||--o{ Person_BusinessEntityContact : "PersonID"
+    Person_ContactType ||--o{ Person_BusinessEntityContact : "ContactTypeID"
+    Person_BusinessEntity ||--o{ Person_BusinessEntityContact : "BusinessEntityID"
+    Person_CountryRegion ||--o{ Sales_CountryRegionCurrency : "CountryRegionCode"
+    Sales_Currency ||--o{ Sales_CountryRegionCurrency : "CurrencyCode"
+    Sales_Currency ||--o{ Sales_CurrencyRate : "FromCurrencyCode"
+    Sales_Currency ||--o{ Sales_CurrencyRate : "ToCurrencyCode"
+    Person_Person |o--o{ Sales_Customer : "PersonID"
+    Sales_Store |o--o{ Sales_Customer : "StoreID"
+    Sales_SalesTerritory |o--o{ Sales_Customer : "TerritoryID"
+    HumanResources_Employee ||--o{ Production_Document : "Owner"
+    Person_Person ||--o{ Person_EmailAddress : "BusinessEntityID"
+    Person_Person ||--o| HumanResources_Employee : "BusinessEntityID"
+    HumanResources_Department ||--o{ HumanResources_EmployeeDepartmentHistory : "DepartmentID"
+    HumanResources_Employee ||--o{ HumanResources_EmployeeDepartmentHistory : "BusinessEntityID"
+    HumanResources_Shift ||--o{ HumanResources_EmployeeDepartmentHistory : "ShiftID"
+    HumanResources_Employee ||--o{ HumanResources_EmployeePayHistory : "BusinessEntityID"
+    HumanResources_Employee |o--o{ HumanResources_JobCandidate : "BusinessEntityID"
+    Person_Person ||--o| Person_Password : "BusinessEntityID"
+    Person_BusinessEntity ||--o| Person_Person : "BusinessEntityID"
+    Person_Person ||--o{ Sales_PersonCreditCard : "BusinessEntityID"
+    Sales_CreditCard ||--o{ Sales_PersonCreditCard : "CreditCardID"
+    Person_Person ||--o{ Person_PersonPhone : "BusinessEntityID"
+    Person_PhoneNumberType ||--o{ Person_PersonPhone : "PhoneNumberTypeID"
+    Production_UnitMeasure |o--o{ Production_Product : "SizeUnitMeasureCode"
+    Production_UnitMeasure |o--o{ Production_Product : "WeightUnitMeasureCode"
+    Production_ProductModel |o--o{ Production_Product : "ProductModelID"
+    Production_ProductSubcategory |o--o{ Production_Product : "ProductSubcategoryID"
+    Production_Product ||--o{ Production_ProductCostHistory : "ProductID"
+    Production_Product ||--o{ Production_ProductDocument : "ProductID"
+    Production_Document ||--o{ Production_ProductDocument : "DocumentNode"
+    Production_Location ||--o{ Production_ProductInventory : "LocationID"
+    Production_Product ||--o{ Production_ProductInventory : "ProductID"
+    Production_Product ||--o{ Production_ProductListPriceHistory : "ProductID"
+    Production_ProductModel ||--o{ Production_ProductModelIllustration : "ProductModelID"
+    Production_Illustration ||--o{ Production_ProductModelIllustration : "IllustrationID"
+    Production_ProductDescription ||--o{ Production_ProductModelProductDescriptionCulture : "ProductDescriptionID"
+    Production_Culture ||--o{ Production_ProductModelProductDescriptionCulture : "CultureID"
+    Production_ProductModel ||--o{ Production_ProductModelProductDescriptionCulture : "ProductModelID"
+    Production_Product ||--o{ Production_ProductProductPhoto : "ProductID"
+    Production_ProductPhoto ||--o{ Production_ProductProductPhoto : "ProductPhotoID"
+    Production_Product ||--o{ Production_ProductReview : "ProductID"
+    Production_ProductCategory ||--o{ Production_ProductSubcategory : "ProductCategoryID"
+    Production_Product ||--o{ Purchasing_ProductVendor : "ProductID"
+    Production_UnitMeasure ||--o{ Purchasing_ProductVendor : "UnitMeasureCode"
+    Purchasing_Vendor ||--o{ Purchasing_ProductVendor : "BusinessEntityID"
+    Production_Product ||--o{ Purchasing_PurchaseOrderDetail : "ProductID"
+    Purchasing_PurchaseOrderHeader ||--o{ Purchasing_PurchaseOrderDetail : "PurchaseOrderID"
+    HumanResources_Employee ||--o{ Purchasing_PurchaseOrderHeader : "EmployeeID"
+    Purchasing_Vendor ||--o{ Purchasing_PurchaseOrderHeader : "VendorID"
+    Purchasing_ShipMethod ||--o{ Purchasing_PurchaseOrderHeader : "ShipMethodID"
+    Sales_SalesOrderHeader ||--o{ Sales_SalesOrderDetail : "SalesOrderID"
+    Sales_SpecialOfferProduct ||--o{ Sales_SalesOrderDetail : "SpecialOfferID, ProductID"
+    Person_Address ||--o{ Sales_SalesOrderHeader : "BillToAddressID"
+    Person_Address ||--o{ Sales_SalesOrderHeader : "ShipToAddressID"
+    Sales_CreditCard |o--o{ Sales_SalesOrderHeader : "CreditCardID"
+    Sales_CurrencyRate |o--o{ Sales_SalesOrderHeader : "CurrencyRateID"
+    Sales_Customer ||--o{ Sales_SalesOrderHeader : "CustomerID"
+    Sales_SalesPerson |o--o{ Sales_SalesOrderHeader : "SalesPersonID"
+    Purchasing_ShipMethod ||--o{ Sales_SalesOrderHeader : "ShipMethodID"
+    Sales_SalesTerritory |o--o{ Sales_SalesOrderHeader : "TerritoryID"
+    Sales_SalesReason ||--o{ Sales_SalesOrderHeaderSalesReason : "SalesReasonID"
+    Sales_SalesOrderHeader ||--o{ Sales_SalesOrderHeaderSalesReason : "SalesOrderID"
+    HumanResources_Employee ||--o| Sales_SalesPerson : "BusinessEntityID"
+    Sales_SalesTerritory |o--o{ Sales_SalesPerson : "TerritoryID"
+    Sales_SalesPerson ||--o{ Sales_SalesPersonQuotaHistory : "BusinessEntityID"
+    Person_StateProvince ||--o{ Sales_SalesTaxRate : "StateProvinceID"
+    Person_CountryRegion ||--o{ Sales_SalesTerritory : "CountryRegionCode"
+    Sales_SalesPerson ||--o{ Sales_SalesTerritoryHistory : "BusinessEntityID"
+    Sales_SalesTerritory ||--o{ Sales_SalesTerritoryHistory : "TerritoryID"
+    Production_Product ||--o{ Sales_ShoppingCartItem : "ProductID"
+    Production_Product ||--o{ Sales_SpecialOfferProduct : "ProductID"
+    Sales_SpecialOffer ||--o{ Sales_SpecialOfferProduct : "SpecialOfferID"
+    Person_CountryRegion ||--o{ Person_StateProvince : "CountryRegionCode"
+    Sales_SalesTerritory ||--o{ Person_StateProvince : "TerritoryID"
+    Person_BusinessEntity ||--o| Sales_Store : "BusinessEntityID"
+    Sales_SalesPerson |o--o{ Sales_Store : "SalesPersonID"
+    Production_Product ||--o{ Production_TransactionHistory : "ProductID"
+    Person_BusinessEntity ||--o| Purchasing_Vendor : "BusinessEntityID"
+    Production_Product ||--o{ Production_WorkOrder : "ProductID"
+    Production_ScrapReason |o--o{ Production_WorkOrder : "ScrapReasonID"
+    Production_Location ||--o{ Production_WorkOrderRouting : "LocationID"
+    Production_WorkOrder ||--o{ Production_WorkOrderRouting : "WorkOrderID"
