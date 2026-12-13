@@ -852,6 +852,34 @@ function dropEmptyCommentLabels(svg: string): string {
   );
 }
 
+/// Re-span every attribute-row stripe (`row-rect-odd`/`row-rect-even`) to the
+/// box's current x-range `[x0, x1]`, keeping each row's own y-band.
+///
+/// mermaid draws each attribute-row stripe with the SAME x and width as the box
+/// (`rc.rectangle(x, .., w, ..)` in erBox), so the stripes natively span the full
+/// box width. Whenever a pass grows or shrinks the box — `fixEntityBoxes` sizing
+/// it to the real label extent, `optimizeKeysColumn` trimming the keys column —
+/// the stripes must follow, or they bleed past a shrunk right edge and leave the
+/// keys column uncovered (or fall short of a grown one). Each group holds two
+/// paths — an invisible `stroke="none" fill="#ffffff"` fill and a visible
+/// `stroke` outline — and both are rewritten to the new rectangle; the rough.js
+/// `C`-curve tokens are replaced by clean straight `L` segments, which is what
+/// the stripes are meant to be.
+function respanRowRects(inner: string, x0: number, x1: number): string {
+  return inner.replace(
+    /(<g[^>]*class="row-rect-(?:odd|even)"[^>]*>)([\s\S]*?)(<\/g>)/g,
+    (_w, open: string, body: string, close: string) => {
+      const ys: number[] = [];
+      for (const pm of body.matchAll(/<path\b[^>]*\bd="([^"]*)"[^>]*>/g))
+        for (const p of pathPoints(pm[1])) ys.push(p[1]);
+      if (!ys.length) return open + body + close;
+      const yTop = Math.min(...ys), yBot = Math.max(...ys);
+      const rect = `M${f(x0)} ${f(yTop)} L${f(x1)} ${f(yTop)} L${f(x1)} ${f(yBot)} L${f(x0)} ${f(yBot)} Z`;
+      return open + body.replace(/\bd="[^"]*"/g, `d="${rect}"`) + close;
+    }
+  );
+}
+
 /// Enforce the minimum entity size and round every entity box.
 ///
 /// mermaid's erBox anchors content to the TOP of the box (name at the top, then
@@ -859,7 +887,8 @@ function dropEmptyCommentLabels(svg: string): string {
 /// bottom edge downward — the extra space becomes bottom whitespace, exactly as
 /// in the reference renders. The two horizontal dividers span the full width and
 /// the vertical column separator runs to the box bottom, so both are re-spanned
-/// to the new extents.
+/// to the new extents. The attribute-row stripes are re-spanned to the new box
+/// width too (see `respanRowRects`).
 function fixEntityBoxes(svg: string): string {
   const edits: { start: number; end: number; text: string }[] = [];
   for (const node of findGroups(svg, (t) => /class="node\b/.test(t))) {
@@ -910,6 +939,9 @@ function fixEntityBoxes(svg: string): string {
         }) +
         close
     );
+    // Re-span the attribute-row stripes to the new box width (they natively span
+    // the box, so a grown/shrunk box must carry them along).
+    inner = respanRowRects(inner, nx0, nx1);
     if (inner !== orig) edits.push({ start: node.start, end: node.end, text: inner });
   }
   return applyEdits(svg, edits);
@@ -1019,6 +1051,11 @@ function optimizeKeysColumn(svg: string): string {
       /(class="label attribute-keys" transform="translate\()([-\d.]+)/g,
       (_m, pre: string) => pre + f(x0 + KEYS_MARGIN)
     );
+    // 5. Row-rect backgrounds: re-span the attribute-row stripes to the new box
+    //    width. They natively span the box, so the shrunk right edge must carry
+    //    them along or they bleed past it and leave the keys column uncovered
+    //    (see `respanRowRects`).
+    inner = respanRowRects(inner, x0, newBoxR);
     if (inner !== orig) edits.push({ start: node.start, end: node.end, text: inner });
   }
   return applyEdits(svg, edits);

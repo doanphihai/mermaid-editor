@@ -456,6 +456,8 @@ describe("optimizeKeysColumn", () => {
     `<path d="M-75 -9.375 L75 -9.375" stroke="#1a1a1a"/></g>` +
     `<g class="divider"><path d="M20 -9.375 L20 28.125" stroke="none" fill="#ffffff"/>` +
     `<path d="M20 -9.375 L20 28.125" stroke="#1a1a1a"/></g>` +
+    `<g style="" class="row-rect-odd"><path d="M-200 -9.375 L200 -9.375 L200 9.375 L-200 9.375" stroke="none" fill="#ffffff"/>` +
+    `<path d="M-200 -9.375 L200 -9.375 L200 9.375 L-200 9.375" stroke="#1a1a1a" stroke-width="3" fill="none"/></g>` +
     `<g class="label attribute-type" transform="translate(-50,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">int</span></div></foreignObject></g>` +
     `<g class="label attribute-name" transform="translate(40,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">id</span></div></foreignObject></g>` +
     `<g class="label attribute-keys" transform="translate(200,10)" style=""><foreignObject width="40" height="10"><div><span class="nodeLabel">PK</span></div></foreignObject></g>` +
@@ -479,6 +481,17 @@ describe("optimizeKeysColumn", () => {
     expect(out).toContain("M-183 -9.375 L-183 63.875");
     // Horizontal divider re-spans to the new right edge (248-203=45).
     expect(out).toContain("M-248 -9.375 L45 -9.375");
+  });
+
+  it("re-spans the attribute-row stripes to the shrunk box width", () => {
+    const out = applyErShapeFixes(KC_SVG);
+    // The row-rect natively spans [-200, 200]; after the keys-column shrink it
+    // must match the box x-range [-248, 45], keeping the row's y-band
+    // [-9.375, 9.375]. Both the invisible fill and the visible stroke are
+    // rewritten to the same rectangle.
+    expect(out).toContain("M-248 -9.375 L45 -9.375 L45 9.375 L-248 9.375 Z");
+    // No stripe may keep the native ±200 extent.
+    expect(out).not.toContain("L200 -9.375");
   });
 
   it("is a no-op when the keys column is already tight", () => {

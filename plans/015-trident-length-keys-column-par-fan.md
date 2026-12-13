@@ -114,3 +114,38 @@ Edge id `id_entity-flight_line-1_entity-plume-2_2`.
   `optimizeKeysColumn` describe block (shrink + no-op-when-tight).
 - `.gitignore` â€” ignore plan-015 debug renders (`tools/elk-*.svg`,
   `tools/elk-*-dom.html`, `tools/elk-*-err.txt`).
+
+## Addendum: row-rect re-span (stripes follow the box)
+
+Bug: after `optimizeKeysColumn` shrank an entity's right edge, the alternating
+`row-rect-odd`/`row-rect-even` attribute-row stripes kept mermaid's native
+full-box width, so they bled past the new right edge and left the keys column
+uncovered. `rowrect-scan.mjs` on `tools/elk-p12b.svg` showed negative
+`rightGap` on every shrunk entity (flight_chunk -131.95, plume/observable_site
+-114.36, flight_line/chunk_site/deliverable -79.17, pp_line_view/pp_chunk_view/
+chunk_wind -52.78).
+
+Root cause: mermaid's `erBox` draws every attribute-row stripe with the SAME x
+and width as the box (`rc.rectangle(x, .., w, ..)`), so stripes natively span
+the full box. Any pass that resizes the box must carry the stripes along.
+
+Fix: shared helper `respanRowRects(inner, x0, x1)` rewrites every row-rect
+group's two paths (invisible fill + visible stroke) to a straight rectangle at
+the new box x-range, keeping each row's own y-band. Wired into:
+
+- `fixEntityBoxes` (after the divider re-span) with `[nx0, nx1]` — also
+  fixes the pre-existing `-4.5` residual on plume_site/deliverable_chunk/
+  deliverable_plume, where the box was shrunk below mermaid's native width.
+- `optimizeKeysColumn` step 5 with `[x0, newBoxR]` — replaces the inline
+  version.
+
+Verification (`tools/elk-rr.svg`):
+
+- `rowrect-scan`: all 13 entities `leftGap = rightGap = 0` (stripes match
+  every box exactly, including the three former `-4.5` cases).
+- Geometry suite unchanged from the plan-015 baseline: `gap-all` PASS
+  (216.0/121.0), `par-scan` 2 residuals, `hug-scan` tightest 28.00px,
+  `verify-overlap` 38 pad=2 endpoint flags, `geom-check` clean.
+- `npx vitest run` 46/46 pass (new row-rect assertion in the
+  `optimizeKeysColumn` describe block); `npx tsc --noEmit` clean;
+  `npx vite build` clean.
