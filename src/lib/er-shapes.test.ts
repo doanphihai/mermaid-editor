@@ -280,7 +280,7 @@ describe("marker size, label placement, paint order", () => {
     expect(tag).toContain('refX="9"');
   });
 
-  it("anchors a circle+foot glyph by its full extent (zeroOrMoreEnd)", () => {
+  it("redraws zeroOrMoreEnd as a tip-anchored trident (plans/014)", () => {
     const svg =
       `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
       `<marker id="er_a_zeroOrMoreEnd" refX="39" refY="18" markerWidth="57" markerHeight="36" orient="auto">` +
@@ -288,9 +288,32 @@ describe("marker size, label placement, paint order", () => {
       `<path d="M21,18 Q39,0 57,18 Q39,36 21,18"></path></marker>` +
       `</defs></svg>`;
     const out = applyErShapeFixes(svg);
-    const tag = /<marker id="er_a_zeroOrMoreEnd"[^>]*>/.exec(out)![0];
-    // Circle spans 3..15, lens spans 21..57 → extent [3,57]; End → refX = 57.
-    expect(tag).toContain('refX="57"');
+    const tag = /<marker id="er_a_zeroOrMoreEnd"[^>]*>[\s\S]*?<\/marker>/.exec(out)![0];
+    // Compact 18-unit glyph; refX at the trident tip so the glyph trails behind
+    // the endpoint and the line reaches the circle.
+    expect(tag).toContain('refX="18"');
+    expect(tag).toContain('markerWidth="18"');
+    expect(tag).toContain('viewBox="0 0 18 18"');
+    // Circle cx=7 r=6 → spans x 1..13; prongs fan from the circle edge (13) to
+    // the tip (18).
+    expect(tag).toContain('cx="7"');
+    expect(tag).toContain('d="M13,9 L18,9 M13,9 L18,4 M13,9 L18,14"');
+  });
+
+  it("redraws zeroOrMoreStart as a mirrored tip-anchored trident (plans/014)", () => {
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 100 100"><defs>` +
+      `<marker id="er_a_zeroOrMoreStart" refX="18" refY="18" markerWidth="57" markerHeight="36" orient="auto">` +
+      `<circle fill="white" cx="48" cy="18" r="6"></circle>` +
+      `<path d="M0,18 Q18,0 36,18 Q18,36 0,18"></path></marker>` +
+      `</defs></svg>`;
+    const out = applyErShapeFixes(svg);
+    const tag = /<marker id="er_a_zeroOrMoreStart"[^>]*>[\s\S]*?<\/marker>/.exec(out)![0];
+    // Mirror of End: refX=0 (tip at the start vertex), circle cx=11, prongs fan
+    // from the circle edge (5) to the tip (0).
+    expect(tag).toContain('refX="0"');
+    expect(tag).toContain('cx="11"');
+    expect(tag).toContain('d="M5,9 L0,9 M5,9 L0,4 M5,9 L0,14"');
   });
 
   /// An edge label whose transform drifted (mermaid positions labels on the

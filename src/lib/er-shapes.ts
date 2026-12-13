@@ -1605,6 +1605,52 @@ function reorderAttributeColumns(svg: string): string {
   return out;
 }
 
+/// Redraw mermaid's zeroOrMore (`--o{`) markers as a compact three-prong
+/// crow's-foot trident with an opaque circle (plans/014). Fixes two defects in
+/// the native glyph:
+///   1. Shape — mermaid's zeroOrMore is a lens/eye plus a DETACHED circle, not
+///      the trident the reference renders show. Replaced with a circle and three
+///      prongs fanning from the circle edge toward the entity.
+///   2. Anchoring — the native glyph is 57 units wide with refX at the lens tip,
+///      so its circle trails ~36px back along the line and a short final stub
+///      never reaches it; the line runs under the circle and through the glyph.
+///      The redrawn glyph is 18 units and refX sits at the trident TIP, so the
+///      whole glyph trails BEHIND the endpoint: the line ends at the box and the
+///      circle sits on the line, prongs beyond it.
+/// The circle is filled white (ER_CSS `.marker.zeroOrMore circle`) so it occludes
+/// the line instead of letting it show through. scaleMarkers skips these markers
+/// (id ends in zeroOrMoreEnd/Start) so its generic rescale/re-anchor does not
+/// clobber this geometry.
+function redrawZeroOrMoreMarkers(svg: string): string {
+  return svg.replace(
+    /<marker\b([^>]*)>[\s\S]*?<\/marker>/g,
+    (full, attrs: string) => {
+      const idm = /id="([^"]*)"/.exec(attrs);
+      const id = idm ? idm[1] : '';
+      const isEnd = /zeroOrMoreEnd$/.test(id);
+      const isStart = /zeroOrMoreStart$/.test(id);
+      if (!isEnd && !isStart) return full;
+      const cls = /class="([^"]*)"/.exec(attrs);
+      const clsAttr = cls ? ` class="${cls[1]}"` : '';
+      // End: trident tip at the endpoint (refX=18), glyph trails back along the
+      // line; circle x=1..13, prongs fan from the circle edge (x=13) to the tip
+      // (x=18). Start: mirrored (refX=0, circle x=5..17, prongs fan to x=0).
+      const refX = isEnd ? 18 : 0;
+      const circleCx = isEnd ? 7 : 11;
+      const hubX = isEnd ? 13 : 5;
+      const tipX = isEnd ? 18 : 0;
+      const d = `M${hubX},9 L${tipX},9 M${hubX},9 L${tipX},4 M${hubX},9 L${tipX},14`;
+      return (
+        `<marker id="${id}"${clsAttr} refX="${refX}" refY="9" markerWidth="18" markerHeight="18" ` +
+        `viewBox="0 0 18 18" orient="auto" markerUnits="userSpaceOnUse">` +
+        `<circle cx="${circleCx}" cy="9" r="6" fill="#ffffff"></circle>` +
+        `<path d="${d}" fill="none"></path>` +
+        `</marker>`
+      );
+    },
+  );
+}
+
 /// Shrink mermaid's crow's-foot markers to a fixed, reference-like size (see
 /// MARKER_SCALE) and re-anchor each glyph so it sits entirely outside its line
 /// endpoint. Each marker gains a viewBox equal to its nominal markerWidth/Height
@@ -1614,6 +1660,10 @@ function reorderAttributeColumns(svg: string): string {
 /// edge lands on the anchor instead of straddling it.
 function scaleMarkers(svg: string): string {
   return svg.replace(/<marker\b([^>]*)>([\s\S]*?)<\/marker>/g, (full, attrs: string, inner: string) => {
+    // zeroOrMore markers are redrawn by redrawZeroOrMoreMarkers with their own
+    // compact trident geometry and anchoring; leave them untouched here.
+    const idm0 = /id="([^"]*)"/.exec(attrs);
+    if (idm0 && /zeroOrMore(End|Start)$/.test(idm0[1])) return full;
     const w = /markerWidth="([\d.]+)"/.exec(attrs);
     const h = /markerHeight="([\d.]+)"/.exec(attrs);
     if (!w || !h) return full;
@@ -1802,6 +1852,9 @@ export function applyErShapeFixes(svg: string): string {
   }
   out = routeRelationships(out);
   out = repositionEdgeLabels(out);
+  // Redraw --o{ as a trident with opaque circle and tip-anchored geometry
+  // BEFORE scaleMarkers, which skips these markers (plans/014).
+  out = redrawZeroOrMoreMarkers(out);
   out = scaleMarkers(out);
   out = liftEdgesAboveNodes(out);
   out = normalizeViewBox(out);

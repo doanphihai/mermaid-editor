@@ -67,4 +67,9 @@ export const ER_CSS = `
 .erDiagram .relationshipLine { stroke-width: 2px !important; }
 .erDiagram .marker { stroke-width: 2 !important; }
 .erDiagram .marker path { stroke-linecap: round; stroke-linejoin: round; }
+/* mermaid's global ".marker{fill:none!important}" makes every marker hollow, so
+   the zeroOrMore circle would let the connector line show through it. Fill the
+   circle opaque white so the line visibly ENDS at the circle (plans/014). The
+   trident prongs are strokes and stay unfilled via the .marker rule above. */
+.erDiagram .marker.zeroOrMore circle { fill: #ffffff !important; }
 `;
