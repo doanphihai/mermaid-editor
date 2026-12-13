@@ -20,7 +20,16 @@
 ///  8. re-centre edge labels on the final path's midpoint,
 ///  9. move the nodes group in front of edgePaths so boxes paint below lines.
 import { describe, it, expect } from "vitest";
-import { applyErShapeFixes, stripErNotes } from "./er-shapes";
+import {
+  applyErShapeFixes,
+  stripErNotes,
+  rearrangeSides,
+  arrangeCost,
+  arrangeProxy,
+  fanOffsets,
+  type Side,
+  type GBox,
+} from "./er-shapes";
 
 /// A sharp rect used for both the fill and border path of a small entity box
 /// (150 x 56.25 local units) — smaller than the 207x92 minimum, so it must grow.
@@ -614,5 +623,98 @@ describe("stripErNotes", () => {
     const src = ['erDiagram', "  A {", '    text "my name"', "  }"].join("\n");
     const out = stripErNotes(src);
     expect(out).toContain('"my name"');
+  });
+});
+
+/// rearrangeSides (plans/017) searches endpoint sides to minimise crossed
+/// connectors. These tests drive it directly with synthetic boxes: a layout whose
+/// rank-default sides produce a crossing must come back with a strictly lower
+/// arrangeCost, and a layout with no crossings must be left untouched.
+describe("rearrangeSides", () => {
+  const box = (x0: number, y0: number, x1: number, y1: number): GBox => ({
+    x0, y0, x1, y1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2,
+  });
+
+  /// Count proper segment-segment crossings between the proxy polylines of a
+  /// sides assignment (mirrors how arrangeCost scores crossings).
+  const crossings = (
+    boxes: Map<string, GBox>,
+    rels: { ids: [string, string] }[],
+    sides: ({ side: Side; cross: number } | null)[][]
+  ): number => {
+    const offs = fanOffsets(boxes, rels, sides);
+    const polys = sides.map((pr, i) => {
+      const sa = pr[0], sb = pr[1];
+      if (!sa || !sb) return [];
+      return arrangeProxy(
+        boxes.get(rels[i].ids[0])!, boxes.get(rels[i].ids[1])!, sa.side, sb.side,
+        offs.get(`${i}|0`) ?? 0, offs.get(`${i}|1`) ?? 0
+      );
+    });
+    let n = 0;
+    for (let i = 0; i < polys.length; i++)
+      for (let j = i + 1; j < polys.length; j++)
+        for (let k = 0; k + 1 < polys[i].length; k++)
+          for (let l = 0; l + 1 < polys[j].length; l++) {
+            const a = polys[i][k], b = polys[i][k + 1], c = polys[j][l], d = polys[j][l + 1];
+            const d1x = b[0] - a[0], d1y = b[1] - a[1], d2x = d[0] - c[0], d2y = d[1] - c[1];
+            const den = d1x * d2y - d1y * d2x;
+            if (Math.abs(den) < 1e-9) continue;
+            const t = ((c[0] - a[0]) * d2y - (c[1] - a[1]) * d2x) / den;
+            const u = ((c[0] - a[0]) * d1y - (c[1] - a[1]) * d1x) / den;
+            if (t >= 0 && t <= 1 && u >= 0 && u <= 1) n++;
+          }
+    return n;
+  };
+
+  it("reduces crossings when a side flip removes them", () => {
+    // Four boxes in a 2x2 grid; the two rank-default connectors A->D and B->C are
+    // the diagonals of that grid, so with the rank-based sides their blind elbows
+    // share the middle corridor and cross twice. Flipping A's endpoint to the top
+    // re-routes that diagonal above the grid and removes both crossings, so the
+    // search must come back with a strictly lower arrangeCost and fewer crossings.
+    const boxes = new Map<string, GBox>([
+      ["A#0", box(0, 0, 100, 100)],
+      ["B#0", box(0, 200, 100, 300)],
+      ["C#0", box(200, 0, 300, 100)],
+      ["D#0", box(200, 200, 300, 300)],
+    ]);
+    const rels = [
+      { ids: ["A#0", "D#0"] as [string, string] },
+      { ids: ["B#0", "C#0"] as [string, string] },
+    ];
+    // Rank-default sides (same as attachSide would produce): cross = other.cx.
+    const defaults: ({ side: Side; cross: number } | null)[][] = [
+      [{ side: "bottom", cross: 250 }, { side: "top", cross: 50 }],
+      [{ side: "top", cross: 250 }, { side: "bottom", cross: 50 }],
+    ];
+    expect(crossings(boxes, rels, defaults)).toBe(2);
+    const arranged = rearrangeSides(boxes, rels, defaults);
+    const defCost = arrangeCost(boxes, rels, defaults, defaults);
+    const arrCost = arrangeCost(boxes, rels, arranged, defaults);
+    expect(arrCost).toBeLessThan(defCost);
+    expect(crossings(boxes, rels, arranged)).toBeLessThan(2);
+  });
+
+  it("leaves a crossing-free layout untouched", () => {
+    // Two disjoint vertical connectors on separate columns: no crossings, so no
+    // flip can pay for itself (each would add SIDE_FLIP_PEN).
+    const boxes = new Map<string, GBox>([
+      ["A#0", box(0, 0, 100, 100)],
+      ["B#0", box(0, 300, 100, 400)],
+      ["C#0", box(300, 0, 400, 100)],
+      ["D#0", box(300, 300, 400, 400)],
+    ]);
+    const rels = [
+      { ids: ["A#0", "B#0"] as [string, string] },
+      { ids: ["C#0", "D#0"] as [string, string] },
+    ];
+    const defaults: ({ side: Side; cross: number } | null)[][] = [
+      [{ side: "bottom", cross: 50 }, { side: "top", cross: 50 }],
+      [{ side: "bottom", cross: 350 }, { side: "top", cross: 350 }],
+    ];
+    expect(crossings(boxes, rels, defaults)).toBe(0);
+    const arranged = rearrangeSides(boxes, rels, defaults);
+    expect(arranged).toEqual(defaults);
   });
 });

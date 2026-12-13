@@ -203,6 +203,17 @@ const PAR_PEN = 12.0;
 /// `routeCost`; the loop stops early once a pass changes nothing.
 const REFINE_PASSES = 6;
 
+/// Penalty for moving an endpoint off the edge its ER rank implies (plans/017).
+/// `rearrangeSides` keeps the ELK rank layout as the strong prior: a side flip is
+/// only taken when it removes enough crossings to outweigh this, so the search
+/// cannot shuffle every connector onto a different edge for no gain.
+const SIDE_FLIP_PEN = 40;
+
+/// Number of coordinate-descent passes in `rearrangeSides` (plans/017). Each pass
+/// tries every endpoint on every side and keeps the best improving move; stops
+/// early once a pass changes nothing.
+const ARRANGE_PASSES = 6;
+
 /// Number of `clearCorridors` → `separateBoxes` sweeps. A nudge can create a
 /// box-box overlap, so we re-settle between sweeps; stops early once a sweep
 /// moves nothing.
@@ -317,7 +328,7 @@ function parseRelIds(dataId: string): [string, string] | null {
 }
 
 /// Global box of one entity: edge midpoints + centre, for endpoint snapping.
-type GBox = { x0: number; y0: number; x1: number; y1: number; cx: number; cy: number };
+export type GBox = { x0: number; y0: number; x1: number; y1: number; cx: number; cy: number };
 
 /// Two boxes are on the same ER rank when their centre y's coincide (within a
 /// pixel of float noise). Same-rank entities connect left/right; different-rank
@@ -337,7 +348,7 @@ function sameRank(ba: GBox, bb: GBox): boolean {
 /// bottom/top. Nearest-edge-midpoint snapping is unreliable once boxes are
 /// resized (the old inside-box endpoint can end up closest to the wrong edge),
 /// so we decide by rank instead.
-type Side = "top" | "bottom" | "left" | "right";
+export type Side = "top" | "bottom" | "left" | "right";
 
 function attachSide(box: GBox, other: GBox): { side: Side; cross: number } {
   if (sameRank(box, other)) {
@@ -1436,6 +1447,154 @@ function clearCorridors(svg: string): string {
   return out.join("");
 }
 
+/// Fan offsets for every endpoint under a sides assignment: group endpoints by
+/// (entity, side), order each group by its cross coordinate, then spread them
+/// along the side with `distributeOffsets` (plans/006/011). Shared by the real
+/// fan-out pass and the attachment search's proxy so both see the same geometry.
+export function fanOffsets(
+  boxes: Map<string, GBox>,
+  rels: { ids: [string, string] }[],
+  sides: ({ side: Side; cross: number } | null)[][]
+): Map<string, number> {
+  const groups = new Map<string, { rel: number; end: 0 | 1; cross: number }[]>();
+  for (let i = 0; i < rels.length; i++) {
+    const sa = sides[i][0], sb = sides[i][1];
+    if (!sa || !sb) continue;
+    const push = (key: string, e: { rel: number; end: 0 | 1; cross: number }) => {
+      const arr = groups.get(key) ?? [];
+      arr.push(e);
+      groups.set(key, arr);
+    };
+    push(`${rels[i].ids[0]}|${sa.side}`, { rel: i, end: 0, cross: sa.cross });
+    push(`${rels[i].ids[1]}|${sb.side}`, { rel: i, end: 1, cross: sb.cross });
+  }
+  const offs = new Map<string, number>();
+  for (const [key, ends] of groups) {
+    ends.sort((a, b) => a.cross - b.cross);
+    const bar = key.lastIndexOf("|");
+    const box = boxes.get(key.slice(0, bar));
+    const side = key.slice(bar + 1) as Side;
+    if (!box) continue;
+    const sideLen = side === "left" || side === "right" ? box.y1 - box.y0 : box.x1 - box.x0;
+    const dist = distributeOffsets(ends.length, sideLen);
+    ends.forEach((e, i) => offs.set(`${e.rel}|${e.end}`, dist[i]));
+  }
+  return offs;
+}
+
+/// Cheap proxy polyline for one relationship under a sides assignment
+/// (plans/017): attachment at the fanned offset on each chosen edge, a
+/// perpendicular stub, then the blind elbow from `routeEdges`. No A*, no obstacle
+/// rects — just enough geometry to estimate crossings and parallel runs between
+/// connectors while the attachment search runs. The real router re-derives the
+/// full polyline later. Using the real fan offsets (not midpoints) keeps two
+/// connectors that share an edge from looking collinear-overlapping.
+export function arrangeProxy(
+  ba: GBox, bb: GBox, sa: Side, sb: Side, offA: number, offB: number
+): Pt[] {
+  const s = sidePoint(ba, sa, offA);
+  const e = sidePoint(bb, sb, offB);
+  const vertical = !sameRank(ba, bb);
+  const gap = vertical ? Math.abs(e[1] - s[1]) : Math.abs(e[0] - s[0]);
+  const stub = Math.max(MIN_STUB, Math.min(END_STUB, gap * 0.5));
+  const na = sideNormal(sa), nb = sideNormal(sb);
+  const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
+  const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
+  return [s, ...routeEdges(s2, e2, vertical)];
+}
+
+/// Total arrange cost for a sides assignment (plans/017): crossings and parallel
+/// runs between the proxy polylines, plus per-edge bends/length, plus
+/// SIDE_FLIP_PEN for every endpoint that deviates from its rank-based default.
+/// Lower is better. The flip penalty keeps the ELK rank layout as the strong
+/// prior so a side is only changed when it removes enough crossings to pay for it.
+export function arrangeCost(
+  boxes: Map<string, GBox>,
+  rels: { ids: [string, string] }[],
+  sides: ({ side: Side; cross: number } | null)[][],
+  defaults: ({ side: Side; cross: number } | null)[][]
+): number {
+  const offs = fanOffsets(boxes, rels, sides);
+  const polys: Pt[][] = [];
+  for (let i = 0; i < rels.length; i++) {
+    const sa = sides[i][0], sb = sides[i][1];
+    if (!sa || !sb) { polys.push([]); continue; }
+    const ba = boxes.get(rels[i].ids[0])!, bb = boxes.get(rels[i].ids[1])!;
+    polys.push(
+      arrangeProxy(ba, bb, sa.side, sb.side, offs.get(`${i}|0`) ?? 0, offs.get(`${i}|1`) ?? 0)
+    );
+  }
+  let cost = 0;
+  for (const P of polys) {
+    for (let k = 0; k + 1 < P.length; k++) {
+      cost += Math.hypot(P[k + 1][0] - P[k][0], P[k + 1][1] - P[k][1]) * 0.01;
+      if (k > 0) {
+        const p = P[k - 1], a = P[k], b = P[k + 1];
+        const d1x = a[0] - p[0], d1y = a[1] - p[1];
+        const d2x = b[0] - a[0], d2y = b[1] - a[1];
+        if (Math.abs(d1x * d2y - d1y * d2x) > 1e-9 || d1x * d2x + d1y * d2y < 0)
+          cost += TURN_PENALTY;
+      }
+    }
+  }
+  for (let i = 0; i < polys.length; i++) {
+    for (let j = i + 1; j < polys.length; j++) {
+      const A = polys[i], B = polys[j];
+      for (let k = 0; k + 1 < A.length; k++) {
+        for (let l = 0; l + 1 < B.length; l++) {
+          if (segIntersect(A[k], A[k + 1], B[l], B[l + 1])) cost += CROSS_PEN;
+          cost += PAR_PEN * parallelPen(A[k], A[k + 1], B[l], B[l + 1]);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < sides.length; i++) {
+    for (let e = 0; e < 2; e++) {
+      const s = sides[i][e], d = defaults[i][e];
+      if (s && d && s.side !== d.side) cost += SIDE_FLIP_PEN;
+    }
+  }
+  return cost;
+}
+
+/// Coordinate-descent search over endpoint sides (plans/017). Starts from the
+/// rank-based `attachSide` defaults and repeatedly tries flipping each endpoint
+/// to every other side, keeping the single best improving move per pass. Stops
+/// when a pass improves nothing or after ARRANGE_PASSES passes. Deterministic and
+/// cheap (O(passes · R · 8 · cost)); the chosen sides then drive the existing
+/// fan-out and router unchanged.
+export function rearrangeSides(
+  boxes: Map<string, GBox>,
+  rels: { ids: [string, string] }[],
+  sides: ({ side: Side; cross: number } | null)[][]
+): ({ side: Side; cross: number } | null)[][] {
+  const defaults = sides.map((pr) => pr.map((p) => (p ? { ...p } : null)));
+  const cur = sides.map((pr) => pr.map((p) => (p ? { ...p } : null)));
+  let best = arrangeCost(boxes, rels, cur, defaults);
+  const ALL: Side[] = ["top", "bottom", "left", "right"];
+  for (let pass = 0; pass < ARRANGE_PASSES; pass++) {
+    let bestMove: { i: number; e: 0 | 1; side: Side } | null = null;
+    let bestCost = best;
+    for (let i = 0; i < cur.length; i++) {
+      for (const e of [0, 1] as const) {
+        const orig = cur[i][e];
+        if (!orig) continue;
+        for (const side of ALL) {
+          if (side === orig.side) continue;
+          cur[i][e] = { ...orig, side };
+          const c = arrangeCost(boxes, rels, cur, defaults);
+          if (c < bestCost - 1e-9) { bestCost = c; bestMove = { i, e, side }; }
+          cur[i][e] = orig;
+        }
+      }
+    }
+    if (!bestMove) break;
+    cur[bestMove.i][bestMove.e] = { ...cur[bestMove.i][bestMove.e]!, side: bestMove.side };
+    best = bestCost;
+  }
+  return cur;
+}
+
 /// Full-polyline cost of a candidate route against the other edges' polylines
 /// (plans/009): length + TURN_PENALTY per bend + CROSS_PEN per proper crossing +
 /// END_ON_PEN per obstacle endpoint pierced (an obstacle endpoint within 2px of
@@ -1535,36 +1694,22 @@ function routeRelationships(svg: string): string {
   }
   if (!rels.length) return svg;
 
-  // Pass 1: decide each endpoint's side and group them by (entity, side).
-  type End = { rel: number; end: 0 | 1; cross: number };
-  const groups = new Map<string, End[]>();
+  // Pass 1: decide each endpoint's side from the ER rank layout.
   const sides: ({ side: Side; cross: number } | null)[][] = [];
-  const push = (key: string, e: End) => {
-    const arr = groups.get(key) ?? [];
-    arr.push(e);
-    groups.set(key, arr);
-  };
   for (let i = 0; i < rels.length; i++) {
     const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
     if (!ba || !bb) { sides.push([null, null]); continue; }
-    const sa = attachSide(ba, bb), sb = attachSide(bb, ba);
-    sides.push([sa, sb]);
-    push(`${rels[i].ids[0]}|${sa.side}`, { rel: i, end: 0, cross: sa.cross });
-    push(`${rels[i].ids[1]}|${sb.side}`, { rel: i, end: 1, cross: sb.cross });
+    sides.push([attachSide(ba, bb), attachSide(bb, ba)]);
   }
 
-  // Pass 2: fan each group out along its side, ordered by cross coordinate.
-  const offs = new Map<string, number>(); // `${rel}|${end}` -> offset along side
-  for (const [key, ends] of groups) {
-    ends.sort((a, b) => a.cross - b.cross);
-    const bar = key.lastIndexOf("|");
-    const box = boxes.get(key.slice(0, bar));
-    const side = key.slice(bar + 1) as Side;
-    if (!box) continue;
-    const sideLen = side === "left" || side === "right" ? box.y1 - box.y0 : box.x1 - box.x0;
-    const dist = distributeOffsets(ends.length, sideLen);
-    ends.forEach((e, i) => offs.set(`${e.rel}|${e.end}`, dist[i]));
-  }
+  // Pass 1b: rearrange attachment sides to minimise crossed connectors
+  // (plans/017) before any fan-out or routing consumes them.
+  const arranged = rearrangeSides(boxes, rels, sides);
+
+  // Pass 2/3: group endpoints by (entity, side) and fan each group out along its
+  // side, ordered by cross coordinate. Shared with the attachment search's proxy
+  // (fanOffsets) so the search scores the exact geometry the router will use.
+  const offs = fanOffsets(boxes, rels, arranged); // `${rel}|${end}` -> offset along side
 
   // Route every relationship into a polyline: a perpendicular stub off each
   // attached edge (guaranteed standoff), then an obstacle-aware A* corridor
@@ -1574,7 +1719,7 @@ function routeRelationships(svg: string): string {
   // empty this is the initial pass, when supplied it is a rip-up & reroute
   // candidate (plans/009). Returns the full polyline including both stubs.
   const routeOne = (i: number, obstacles: Pt[][]): Pt[] => {
-    const [sa, sb] = sides[i];
+    const [sa, sb] = arranged[i];
     if (!sa || !sb) return [];
     const ba = boxes.get(rels[i].ids[0])!, bb = boxes.get(rels[i].ids[1])!;
     const s = sidePoint(ba, sa.side, offs.get(`${i}|0`)!);
