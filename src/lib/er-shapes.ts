@@ -127,6 +127,26 @@ const MAX_NUDGE = 96;
 /// cross.
 const END_STUB = 18;
 
+/// Soft clearance band around another already-routed edge (plans/009). A step
+/// whose midpoint falls inside this band pays `NEAR_PEN` per px, so routes keep
+/// a visible gap from neighbouring lines without ever being forced to block.
+const EDGE_CLEAR = 6;
+
+/// Rip-up & reroute penalties (plans/009). A proper crossing of another edge is
+/// the worst outcome (it needs a hop and reads as an X), an obstacle endpoint
+/// lying on our segment is next (the line pierces a attachment point), and
+/// collinear overlap is a slow burn. These weights order the router's choices;
+/// boxes stay hard obstacles so standoff is never traded away.
+const CROSS_PEN = 300;
+const END_ON_PEN = 150;
+const OVERLAP_PEN = 0.8;
+const NEAR_PEN = 0.15;
+
+/// Number of rip-up & reroute passes over the whole edge set. Each pass re-routes
+/// every edge against the others and keeps an improvement only when it lowers
+/// `routeCost`; the loop stops early once a pass changes nothing.
+const REFINE_PASSES = 6;
+
 /// Number of `clearCorridors` → `separateBoxes` sweeps. A nudge can create a
 /// box-box overlap, so we re-settle between sweeps; stops early once a sweep
 /// moves nothing.
@@ -357,10 +377,28 @@ function segBlocked(p: Pt, q: Pt, rects: Rect[], eps: number): boolean {
 /// polyline (inclusive of s and e) or null when no path exists.
 ///
 /// Cost = length + TURN_PENALTY per direction change (few elbows) + a small
-/// pull toward the straight s→e line (elbows land near the gap middle). The
-/// heuristic is Manhattan distance; ties break on f, then h, then index, so the
-/// result is deterministic.
-function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
+/// pull toward the straight s→e line (elbows land near the gap middle). When
+/// `obstacles` (other edges' polylines) are supplied, each step also pays the
+/// soft edge-aware penalties from plans/009: CROSS_PEN for a proper crossing,
+/// OVERLAP_PEN·len for collinear overlap, NEAR_PEN·len inside EDGE_CLEAR. Boxes
+/// stay hard obstacles; edges are soft, so a crossing is allowed when no detour
+/// is cheaper. The heuristic is Manhattan distance; ties break on f, then h,
+/// then index, so the result is deterministic.
+///
+/// `keepOut` are disks (centre, radius) the path may not enter — one around each
+/// attachment endpoint, radius = the perpendicular stub length. This guarantees
+/// no elbow lands inside the crow's-foot marker zone: without it A* can step
+/// back toward the box from a stub tip, and when that step is collinear with the
+/// stub `simplifyPoly` drops the tip, leaving the first corner a few px from the
+/// endpoint (plans/009 regression). The stub tips themselves sit exactly on the
+/// disk boundary, so they stay reachable.
+function astarRoute(
+  s: Pt,
+  e: Pt,
+  rects: Rect[],
+  obstacles: Pt[][] = [],
+  keepOut: { c: Pt; r: number }[] = []
+): Pt[] | null {
   const xs = new Set<number>([s[0], e[0]]);
   const ys = new Set<number>([s[1], e[1]]);
   for (const r of rects) { xs.add(r.x0); xs.add(r.x1); ys.add(r.y0); ys.add(r.y1); }
@@ -393,12 +431,6 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
   const forced = new Uint8Array(nx * ny);
   forced[si] = 1; forced[ei] = 1;
   const CORRIDOR_MARGIN = 24, CORRIDOR_RADIUS = 40;
-  const distSeg = (p: Pt, a: Pt, b: Pt) => {
-    const dx = b[0] - a[0], dy = b[1] - a[1];
-    const l2 = dx * dx + dy * dy;
-    const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
-    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
-  };
   const freeCorridor = (pt: Pt) => {
     const hosting = rects.find((r) => pointInRect(pt, r, GRID_EPS));
     if (!hosting) return;
@@ -415,7 +447,7 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
       for (let iy = 0; iy < ny; iy++) {
         const jc = idx(ix, iy);
         if (forced[jc]) continue;
-        if (distSeg([X[ix], Y[iy]], pt, w) <= CORRIDOR_RADIUS) { free[jc] = 1; forced[jc] = 1; }
+        if (distToSeg([X[ix], Y[iy]], pt, w) <= CORRIDOR_RADIUS) { free[jc] = 1; forced[jc] = 1; }
       }
   };
   freeCorridor(s); freeCorridor(e);
@@ -441,6 +473,17 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
 
   const open: number[] = [st(X.indexOf(s[0]), Y.indexOf(s[1]), 4)];
   g[open[0]] = 0;
+
+  // Bounding boxes of the obstacle polylines, expanded by EDGE_CLEAR, so the
+  // per-step penalty can skip distant obstacles cheaply.
+  const obsBB = obstacles.map((o) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of o) {
+      x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]);
+      x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]);
+    }
+    return [x0 - EDGE_CLEAR, y0 - EDGE_CLEAR, x1 + EDGE_CLEAR, y1 + EDGE_CLEAR];
+  });
 
   while (open.length) {
     // Pick the lowest-f open state (tie: lower h, then smaller index).
@@ -476,6 +519,9 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
       if (jx < 0 || jx >= nx || jy < 0 || jy >= ny) continue;
       const jc = idx(jx, jy);
       if (!free[jc]) continue;
+      // Keep-out disks around the attachment endpoints: no step may land inside
+      // them, so no elbow can sit within the stub (marker) zone.
+      if (keepOut.some((k) => Math.hypot(X[jx] - k.c[0], Y[jy] - k.c[1]) < k.r - GRID_EPS)) continue;
       const p: Pt = [X[ix], Y[iy]], q: Pt = [X[jx], Y[jy]];
       // A perpendicular stub tip can land inside a neighbouring box's standoff
       // zone, trapping its forced-free start/end cell (every exit crosses that
@@ -486,7 +532,8 @@ function astarRoute(s: Pt, e: Pt, rects: Rect[]): Pt[] | null {
       if (!trapped && segBlocked(p, q, rects, GRID_EPS)) continue;
       const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
       const turn = d !== 4 && d !== nd ? TURN_PENALTY : 0;
-      const cost = g[u] + len + turn + 0.02 * bias((p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+      const cost = g[u] + len + turn + obsStepPen(p, q, obstacles, obsBB) +
+        0.02 * bias((p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
       const v = st(jx, jy, nd);
       if (cost < g[v]) {
         g[v] = cost; from[v] = u; dirFrom[v] = nd;
@@ -539,6 +586,61 @@ function segIntersect(p1: Pt, p2: Pt, p3: Pt, p4: Pt): Pt | null {
   const u = ((p3[0] - p1[0]) * d1y - (p3[1] - p1[1]) * d1x) / den;
   if (t < 0 || t > 1 || u < 0 || u > 1) return null;
   return [p1[0] + t * d1x, p1[1] + t * d1y];
+}
+
+/// Shortest distance from point `p` to segment `a`–`b`.
+function distToSeg(p: Pt, a: Pt, b: Pt): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2)) : 0;
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/// Length of the shared span when two axis-aligned segments are collinear (same
+/// horizontal or vertical axis, within 1px), else 0. Used to charge OVERLAP_PEN
+/// for two edges stacked on the same line.
+function collinearOverlap(a: Pt, b: Pt, c: Pt, d: Pt): number {
+  const aH = Math.abs(a[1] - b[1]) < 1, cH = Math.abs(c[1] - d[1]) < 1;
+  if (aH !== cH) return 0;
+  if (aH) {
+    if (Math.abs(a[1] - c[1]) >= 1) return 0;
+    const lo = Math.max(Math.min(a[0], b[0]), Math.min(c[0], d[0]));
+    const hi = Math.min(Math.max(a[0], b[0]), Math.max(c[0], d[0]));
+    return hi - lo > 0 ? hi - lo : 0;
+  }
+  if (Math.abs(a[0] - c[0]) >= 1) return 0;
+  const lo = Math.max(Math.min(a[1], b[1]), Math.min(c[1], d[1]));
+  const hi = Math.min(Math.max(a[1], b[1]), Math.max(c[1], d[1]));
+  return hi - lo > 0 ? hi - lo : 0;
+}
+
+/// Soft edge-aware penalty for routing the step `p`→`q` past `obstacles`
+/// (plans/009): CROSS_PEN per proper crossing, OVERLAP_PEN·len per collinear
+/// overlap, NEAR_PEN·len when the step midpoint sits inside EDGE_CLEAR of any
+/// obstacle segment. `obsBB` holds each obstacle's bounding box expanded by
+/// EDGE_CLEAR, used to skip distant obstacles. Returns 0 when there are no
+/// obstacles.
+function obsStepPen(p: Pt, q: Pt, obstacles: Pt[][], obsBB: number[][]): number {
+  if (!obstacles.length) return 0;
+  const sx0 = Math.min(p[0], q[0]) - EDGE_CLEAR, sx1 = Math.max(p[0], q[0]) + EDGE_CLEAR;
+  const sy0 = Math.min(p[1], q[1]) - EDGE_CLEAR, sy1 = Math.max(p[1], q[1]) + EDGE_CLEAR;
+  let pen = 0;
+  const mid: Pt = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+  let dmin = Infinity;
+  for (let oi = 0; oi < obstacles.length; oi++) {
+    const bb = obsBB[oi];
+    if (bb[2] < sx0 || bb[0] > sx1 || bb[3] < sy0 || bb[1] > sy1) continue;
+    const o = obstacles[oi];
+    for (let k = 0; k + 1 < o.length; k++) {
+      const a = o[k], b = o[k + 1];
+      if (segIntersect(p, q, a, b)) { pen += CROSS_PEN; continue; }
+      const ov = collinearOverlap(p, q, a, b);
+      if (ov > 2) pen += OVERLAP_PEN * ov;
+      dmin = Math.min(dmin, distToSeg(mid, a, b));
+    }
+  }
+  if (dmin < EDGE_CLEAR) pen += NEAR_PEN * Math.hypot(q[0] - p[0], q[1] - p[1]);
+  return pen;
 }
 
 /// Bulge direction for a hop on a segment with unit direction (ux, uy): rotate
@@ -985,6 +1087,59 @@ function clearCorridors(svg: string): string {
   return out.join("");
 }
 
+/// Full-polyline cost of a candidate route against the other edges' polylines
+/// (plans/009): length + TURN_PENALTY per bend + CROSS_PEN per proper crossing +
+/// END_ON_PEN per obstacle endpoint pierced (an obstacle endpoint within 2px of
+/// one of our segments) + OVERLAP_PEN per px of collinear overlap. Lower is
+/// better; used to accept or reject a rip-up & reroute candidate.
+function routeCost(P: Pt[], obs: Pt[][]): number {
+  let len = 0, bends = 0, cross = 0, endOn = 0, overlap = 0;
+  for (let k = 0; k + 1 < P.length; k++) {
+    const a = P[k], b = P[k + 1];
+    len += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (k > 0) {
+      const p = P[k - 1];
+      const d1x = a[0] - p[0], d1y = a[1] - p[1];
+      const d2x = b[0] - a[0], d2y = b[1] - a[1];
+      const cr = d1x * d2y - d1y * d2x;
+      const dt = d1x * d2x + d1y * d2y;
+      if (Math.abs(cr) > 1e-9 || dt < 0) bends++;
+    }
+    for (const o of obs) {
+      for (let m = 0; m + 1 < o.length; m++) {
+        const c = o[m], d = o[m + 1];
+        if (segIntersect(a, b, c, d)) cross++;
+        overlap += collinearOverlap(a, b, c, d);
+        // Piercing: an obstacle endpoint sitting on our segment.
+        if (distToSeg(c, a, b) < 2) endOn++;
+        if (distToSeg(d, a, b) < 2) endOn++;
+      }
+    }
+  }
+  return len + TURN_PENALTY * bends + CROSS_PEN * cross +
+    END_ON_PEN * endOn + OVERLAP_PEN * overlap;
+}
+
+/// Rip-up & reroute (plans/009): for up to REFINE_PASSES passes, re-route every
+/// edge against the *current* polylines of all other edges and keep the new
+/// route only when it lowers `routeCost`. Stops early once a pass changes
+/// nothing. `polys` is mutated in place.
+function refineRoutes(polys: Pt[][], routeOne: (i: number, obstacles: Pt[][]) => Pt[]): void {
+  for (let pass = 0; pass < REFINE_PASSES; pass++) {
+    let improved = false;
+    for (let i = 0; i < polys.length; i++) {
+      if (!polys[i].length) continue;
+      const obs = polys.filter((_, j) => j !== i && _.length);
+      const cur = routeCost(polys[i], obs);
+      const cand = routeOne(i, obs);
+      if (!cand.length) continue;
+      const nxt = routeCost(cand, obs);
+      if (nxt < cur - 1e-6) { polys[i] = cand; improved = true; }
+    }
+    if (!improved) break;
+  }
+}
+
 /// Snap every relationship line's endpoints onto entity edges and rebuild the
 /// line as straight/rounded-elbow segments, with two upgrades over the old
 /// midpoint snapping (see plans/006):
@@ -1065,10 +1220,13 @@ function routeRelationships(svg: string): string {
   // attached edge (guaranteed standoff), then an obstacle-aware A* corridor
   // between the stub tips (plans/007). Falls back to the blind elbow when A*
   // finds no path, so a degenerate layout still emits a line.
-  const polys: Pt[][] = rels.map((rel, i) => {
+  // Per-edge router. `obstacles` are the other edges' current polylines; when
+  // empty this is the initial pass, when supplied it is a rip-up & reroute
+  // candidate (plans/009). Returns the full polyline including both stubs.
+  const routeOne = (i: number, obstacles: Pt[][]): Pt[] => {
     const [sa, sb] = sides[i];
     if (!sa || !sb) return [];
-    const ba = boxes.get(rel.ids[0])!, bb = boxes.get(rel.ids[1])!;
+    const ba = boxes.get(rels[i].ids[0])!, bb = boxes.get(rels[i].ids[1])!;
     const s = sidePoint(ba, sa.side, offs.get(`${i}|0`)!);
     const e = sidePoint(bb, sb.side, offs.get(`${i}|1`)!);
     const vertical = !sameRank(ba, bb);
@@ -1078,7 +1236,7 @@ function routeRelationships(svg: string): string {
     // their border, so it must be allowed to touch them).
     const rects: Rect[] = [];
     for (const [key, b] of boxes) {
-      rects.push(inflate(b, key === rel.ids[0] || key === rel.ids[1] ? ENDPOINT_CLEAR : STANDOFF));
+      rects.push(inflate(b, key === rels[i].ids[0] || key === rels[i].ids[1] ? ENDPOINT_CLEAR : STANDOFF));
     }
 
     // Perpendicular stubs: the line leaves each box perpendicular to its edge and
@@ -1090,11 +1248,24 @@ function routeRelationships(svg: string): string {
     const s2: Pt = [s[0] + na[0] * stub, s[1] + na[1] * stub];
     const e2: Pt = [e[0] + nb[0] * stub, e[1] + nb[1] * stub];
 
-    const mid = astarRoute(s2, e2, rects);
+    // Keep-out disks just clear of the crow's-foot marker zone (geom-check flags
+    // corners within 12px of an endpoint), not the full stub, so the router keeps
+    // freedom near the attachment without letting an elbow land in the marker.
+    const ko = Math.min(stub, END_STUB - 4);
+    const mid = astarRoute(s2, e2, rects, obstacles, [
+      { c: s, r: ko },
+      { c: e, r: ko },
+    ]);
     return mid
       ? simplifyPoly([s, s2, ...mid.slice(1, -1), e2, e])
       : routeEdges(s, e, vertical);
-  });
+  };
+
+  const polys: Pt[][] = rels.map((_, i) => routeOne(i, []));
+
+  // Rip-up & reroute: repeatedly re-route each edge against the others, keeping
+  // only improvements, to remove endpoint piercings and collinear overlaps.
+  refineRoutes(polys, routeOne);
 
   // Crossings: for each pair, the higher-index line gets a hop at the crossing.
   const hopList: Hop[][] = polys.map(() => []);
