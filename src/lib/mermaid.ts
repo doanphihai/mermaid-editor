@@ -7,19 +7,35 @@ import { log, describeSource } from "./logger";
 
 let initialized = false;
 
+/// Full mermaid config for a given layout engine.
+///
+/// mermaid.initialize RESETS the site config to its defaults and merges in only
+/// the options passed on THAT call — it does not keep the previous call's
+/// values. So every initialize (including the per-render layout switch below)
+/// must carry the complete config; a bare `{ layout }` call would otherwise
+/// wipe themeVariables (grayscale palette + Noto Sans font) set earlier.
+function mermaidConfig(layout: "elk" | "dagre") {
+  return {
+    startOnLoad: false,
+    securityLevel: "loose" as const,
+    theme: "default" as const,
+    // Grayscale theme variables so every diagram type (especially ER) matches
+    // the reference renders in screenshots/Rendering/. See plans/002. The
+    // fontFamily puts all diagram text in Noto Sans (bundled via @fontsource).
+    // The top-level fontFamily additionally feeds the --mermaid-font-family
+    // CSS variable mermaid emits; both must be set or trebuchet leaks through.
+    fontFamily: '"Noto Sans", sans-serif',
+    themeVariables: ER_THEME_VARIABLES,
+    layout,
+  };
+}
+
 function init() {
   if (initialized) return;
   // Register the ELK layered-layout engine once (plans/008). ER diagrams opt
   // into it per render via `layout: "elk"`; other types keep the dagre default.
   mermaid.registerLayoutLoaders(elkLayouts);
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "loose",
-    theme: "default",
-    // Grayscale theme variables so every diagram type (especially ER) matches
-    // the reference renders in screenshots/Rendering/. See plans/002.
-    themeVariables: ER_THEME_VARIABLES,
-  });
+  mermaid.initialize(mermaidConfig("dagre"));
   // Structural overrides mermaid can't express via themeVariables (hides the
   // default ER attribute-row separators). Injected once, scoped to .erDiagram.
   if (!document.getElementById("mermaid-er-overrides")) {
@@ -64,7 +80,7 @@ export async function renderMermaid(
   // Layout engine is a global config option, so it is re-selected per render:
   // ER uses ELK's layered layout (plans/008 — fewer crossings, shorter edges,
   // no edge-through-box routing); other diagram types keep the dagre default.
-  mermaid.initialize({ layout: isEr ? "elk" : "dagre" });
+  mermaid.initialize(mermaidConfig(isEr ? "elk" : "dagre"));
   try {
     const { svg } = await mermaid.render(id, renderSource);
     if (isCurrent && !isCurrent()) {
