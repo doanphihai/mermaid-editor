@@ -29,7 +29,7 @@ describe("clampSplitPct", () => {
 describe("clampZoom", () => {
   it("clamps to [MIN_ZOOM, MAX_ZOOM]", () => {
     expect(clampZoom(0.01)).toBe(MIN_ZOOM);
-    expect(clampZoom(10)).toBe(MAX_ZOOM);
+    expect(clampZoom(MAX_ZOOM + 1)).toBe(MAX_ZOOM);
     expect(clampZoom(1.5)).toBe(1.5);
   });
   it("is NaN-safe", () => {

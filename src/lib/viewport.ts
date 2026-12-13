@@ -6,9 +6,11 @@
 export const MIN_SPLIT_PCT = 15;
 export const MAX_SPLIT_PCT = 85;
 
-/// Zoom bounds — same range as the preview toolbar buttons.
+/// Zoom bounds — same range as the preview toolbar buttons. The max is high
+/// (1600%) so huge diagrams like huge-sample can be zoomed in until the
+/// entity text is comfortably readable.
 export const MIN_ZOOM = 0.25;
-export const MAX_ZOOM = 4;
+export const MAX_ZOOM = 16;
 
 /// Exponential wheel sensitivity. One 100px wheel notch (deltaY = ±100)
 /// changes zoom by a factor of exp(±0.15) ≈ ±16%.

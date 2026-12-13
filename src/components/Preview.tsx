@@ -139,9 +139,9 @@ export function Preview({ source }: Props) {
         <span className="badge">Preview</span>
         {rendering && <span className="badge busy">Rendering…</span>}
         <div className="spacer" />
-        <button onClick={() => applyZoom(zoomRef.current - 0.25)}>−</button>
+        <button onClick={() => applyZoom(zoomRef.current / 1.25)}>−</button>
         <span className="zoom">{Math.round(zoom * 100)}%</span>
-        <button onClick={() => applyZoom(zoomRef.current + 0.25)}>+</button>
+        <button onClick={() => applyZoom(zoomRef.current * 1.25)}>+</button>
         <button onClick={() => applyZoom(1)}>Reset</button>
       </div>
       {error && <div className="render-error">{error}</div>}
