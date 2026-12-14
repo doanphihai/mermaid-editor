@@ -293,6 +293,14 @@ fn read_log(app: tauri::AppHandle, max_bytes: Option<u64>) -> Result<String, Str
     }
 }
 
+/// Write raw bytes to `path` (SVG/PNG export, plan 030). The frontend sends
+/// the bytes as a number array over invoke; writing them raw keeps SVG and
+/// PNG on one code path with no base64 round-trip.
+#[tauri::command]
+fn save_export(path: String, data: Vec<u8>) -> Result<(), String> {
+    fs::write(&path, data).map_err(|e| format!("{path}: {e}"))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -305,7 +313,8 @@ pub fn run() {
             delete_diagram,
             rename_diagram,
             append_log,
-            read_log
+            read_log,
+            save_export
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

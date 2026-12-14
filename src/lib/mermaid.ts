@@ -186,38 +186,3 @@ export async function renderMermaid(
   }
 }
 
-/// Export the current preview as a PNG/SVG download.
-export async function exportSvg(el: HTMLElement, asPng: boolean, name: string) {
-  const svg = el.querySelector("svg");
-  if (!svg) return;
-  const source = new XMLSerializer().serializeToString(svg);
-  if (!asPng) {
-    downloadBlob(new Blob([source], { type: "image/svg+xml" }), `${name}.svg`);
-    return;
-  }
-  const img = new Image();
-  const url = URL.createObjectURL(
-    new Blob([source], { type: "image/svg+xml" })
-  );
-  await new Promise<void>((res, rej) => {
-    img.onload = () => res();
-    img.onerror = () => rej(new Error("svg load failed"));
-    img.src = url;
-  });
-  const canvas = document.createElement("canvas");
-  canvas.width = img.naturalWidth || 1200;
-  canvas.height = img.naturalHeight || 800;
-  canvas.getContext("2d")!.drawImage(img, 0, 0);
-  URL.revokeObjectURL(url);
-  canvas.toBlob((blob) => {
-    if (blob) downloadBlob(blob, `${name}.png`);
-  }, "image/png");
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(a.href);
-}

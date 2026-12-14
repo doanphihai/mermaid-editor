@@ -15,3 +15,7 @@ export const deleteDiagram = (path: string) =>
   invoke<void>("delete_diagram", { path });
 export const renameDiagram = (path: string, newName: string) =>
   invoke<string>("rename_diagram", { path, newName });
+/// Write raw bytes to `path` (SVG/PNG export, plan 030). Bytes travel as a
+/// plain number array over invoke.
+export const saveExport = (path: string, data: number[]) =>
+  invoke<void>("save_export", { path, data });

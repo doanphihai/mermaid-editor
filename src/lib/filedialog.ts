@@ -5,7 +5,7 @@
 /// `open()` call. Keeping it here means both screens offer the exact same
 /// picker (same filters, same cancel semantics) and tests only have to mock
 /// one module.
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 /// Extensions the picker offers. `.mmd` is the app's own format; `.mermaid`
 /// matches the notes/ samples; "All files" lets any text file be opened.
@@ -20,6 +20,24 @@ const FILTERS = [
 export async function pickMermaidFile(): Promise<string | null> {
   try {
     const picked = await open({ multiple: false, filters: FILTERS });
+    return typeof picked === "string" ? picked : null;
+  } catch {
+    return null;
+  }
+}
+
+/// Show the native save-file dialog for an export (plan 030). Returns the
+/// chosen path, or `null` when the user cancels. Never throws: a dialog
+/// failure is surfaced as a cancel so callers stay simple.
+export async function pickSaveFile(
+  defaultName: string,
+  ext: string
+): Promise<string | null> {
+  try {
+    const picked = await save({
+      defaultPath: defaultName,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
     return typeof picked === "string" ? picked : null;
   } catch {
     return null;

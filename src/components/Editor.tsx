@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { readDiagram, saveDiagram } from "../lib/tauri";
 import { pickMermaidFile, baseNameOf } from "../lib/filedialog";
 import { detectEol, toEol, type Eol } from "../lib/eol";
-import { exportSvg } from "../lib/mermaid";
+import { exportDiagram } from "../lib/export";
 import { log, describeSource } from "../lib/logger";
 import { clampSplitPct } from "../lib/viewport";
 import { CodeEditor } from "./CodeEditor";
@@ -145,9 +145,14 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
 
   /// Export the rendered preview. The preview pane renders into `.preview-body`,
   /// so we locate that element rather than passing the whole document.
+  /// exportDiagram writes via the native save dialog in Tauri (plan 030);
+  /// failures (no svg yet, raster error) are logged, not thrown at the UI.
   const doExport = (asPng: boolean) => {
     const el = document.querySelector<HTMLElement>(".preview-body");
-    if (el) exportSvg(el, asPng, name);
+    if (!el) return;
+    exportDiagram(el, asPng, name).catch((e) =>
+      log("editor: export ERROR " + String(e))
+    );
   };
 
   const fileName = baseNameOf(path) || name;

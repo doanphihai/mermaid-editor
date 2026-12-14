@@ -26,8 +26,8 @@ vi.mock("../lib/logger", () => ({
   setLogging: vi.fn(),
 }));
 
-vi.mock("../lib/mermaid", () => ({
-  exportSvg: vi.fn(),
+vi.mock("../lib/export", () => ({
+  exportDiagram: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("./CodeEditor", () => ({
@@ -48,12 +48,14 @@ vi.mock("./Preview", () => ({
 import { Editor, AUTOSAVE_MS } from "./Editor";
 import { readDiagram, saveDiagram } from "../lib/tauri";
 import { pickMermaidFile } from "../lib/filedialog";
+import { exportDiagram } from "../lib/export";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const readMock = vi.mocked(readDiagram);
 const saveMock = vi.mocked(saveDiagram);
 const pickMock = vi.mocked(pickMermaidFile);
+const exportMock = vi.mocked(exportDiagram);
 
 function mount(onOpenFile = vi.fn()) {
   const container = document.createElement("div");
@@ -70,6 +72,8 @@ function mount(onOpenFile = vi.fn()) {
     textarea: () => container.querySelector<HTMLTextAreaElement>("[data-testid=code]")!,
     saveButton: () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Save")!,
     openButton: () => [...container.querySelectorAll("button")].find((b) => b.textContent === "Open…")!,
+    toolbarButton: (label: string) =>
+      [...container.querySelectorAll("button")].find((b) => b.textContent === label)!,
     unmount: () => act(() => root.unmount()),
     dispose: () => { act(() => root.unmount()); container.remove(); },
   };
@@ -93,6 +97,7 @@ beforeEach(() => {
   readMock.mockClear();
   saveMock.mockClear();
   pickMock.mockReset();
+  exportMock.mockClear();
 });
 
 afterEach(() => {
@@ -202,5 +207,31 @@ describe("Editor file load/save", () => {
     await act(async () => { await Promise.resolve(); });
     m.unmount();
     expect(saveMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Editor export (plan 030)", () => {
+  it("Export SVG hands the preview element to exportDiagram", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { m.toolbarButton("Export SVG").click(); });
+    expect(exportMock).toHaveBeenCalledWith(
+      document.querySelector(".preview-body"),
+      false,
+      "diagram"
+    );
+    m.dispose();
+  });
+
+  it("Export PNG passes asPng = true", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { m.toolbarButton("Export PNG").click(); });
+    expect(exportMock).toHaveBeenCalledWith(
+      document.querySelector(".preview-body"),
+      true,
+      "diagram"
+    );
+    m.dispose();
   });
 });
