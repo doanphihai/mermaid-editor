@@ -66,6 +66,15 @@ Supporting changes:
 `npx tsc --noEmit`, `npm test`, `npm run build`; commit (no big.mermaid
 artifacts).
 
+## Post-implementation fix
+
+First real run of Export PNG failed in the app log with
+`SecurityError: Failed to execute 'toBlob' … Tainted canvases may not be
+exported`. Cause: in the Tauri webview (WebView2) an SVG drawn to canvas from
+a `blob:` URL taints the canvas. Fix in `pngBlob`: load the SVG via a
+`data:image/svg+xml;charset=utf-8,` + `encodeURIComponent(source)` URL instead
+of `URL.createObjectURL` — data URLs are same-origin and never taint.
+
 ## Out of scope
 
 - Font embedding in SVG (JetBrains Mono stays a `font-family` reference;

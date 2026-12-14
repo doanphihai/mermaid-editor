@@ -68,18 +68,15 @@ export async function pngBlob(el: HTMLElement): Promise<Blob> {
   const source = svgSource(svg);
   const { w, h } = pngSize(svg, EXPORT_SCALE);
   const img = new Image();
-  const url = URL.createObjectURL(
-    new Blob([source], { type: "image/svg+xml" })
-  );
-  try {
-    await new Promise<void>((res, rej) => {
-      img.onload = () => res();
-      img.onerror = () => rej(new Error("export: svg image load failed"));
-      img.src = url;
-    });
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  // Data URL, not blob URL: in the Tauri webview (WebView2) an SVG drawn to
+  // canvas from a blob: URL taints the canvas and toBlob then throws
+  // SecurityError ("Tainted canvases may not be exported"). data: URLs are
+  // same-origin and never taint.
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(source);
+  await new Promise<void>((res, rej) => {
+    img.onload = () => res();
+    img.onerror = () => rej(new Error("export: svg image load failed"));
+  });
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
