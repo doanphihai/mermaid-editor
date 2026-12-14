@@ -18,6 +18,11 @@ import { Preview } from "./Preview";
 /// Autosave debounce: fire 400 ms after the last edit.
 export const AUTOSAVE_MS = 400;
 
+/// Disk auto-reload poll interval (plan 033): while the editor is mounted a
+/// 1 s timer re-reads the file; a clean buffer reloads silently, a dirty one
+/// raises the Reload/Keep-editing banner.
+export const RELOAD_POLL_MS = 1000;
+
 interface Props {
   path: string;
   name: string;
@@ -42,6 +47,11 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
   /// to LF; we re-apply this on every write so an untouched file round-trips
   /// byte-identical (see lib/eol.ts).
   const eolRef = useRef<Eol>("\n");
+  /// Last disk content seen by the auto-reload poll (plan 033), raw + the
+  /// LF-normalised form the buffer compares against. Seeded on the mount load.
+  const lastDiskRef = useRef<{ raw: string; lf: string } | null>(null);
+  /// True while a dirty buffer is waiting on the disk-changed banner.
+  const [diskBanner, setDiskBanner] = useState(false);
 
   const onDividerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -74,6 +84,9 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
         log("editor: loaded " + describeSource(s));
         // Remember the file's line endings before CodeMirror normalises them.
         eolRef.current = detectEol(s);
+        // Seed the auto-reload snapshot so the first poll compares against
+        // what we actually loaded (plan 033).
+        lastDiskRef.current = { raw: s, lf: s.replace(/\r\n?/g, "\n") };
         setSource(s);
         setDirty(false);
         setStatus("idle");
@@ -95,6 +108,10 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
       setDirty(false);
       setStatus("saved");
       setError(null);
+      // The written bytes are now the disk truth: reseed the auto-reload
+      // snapshot and drop any stale changed-on-disk banner (plan 033).
+      lastDiskRef.current = { raw: toEol(src, eolRef.current), lf: src };
+      setDiskBanner(false);
       log("editor: saved ok path=" + p + " " + describeSource(src));
     } catch (e) {
       const m = String(e);
@@ -134,6 +151,57 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
       flush();
     };
   }, []);
+
+  // Auto-reload (plan 033): poll the file once a second. The comparison is
+  // LF-normalised, so the app's own saves (same bytes back) never fire it.
+  // A clean buffer reloads silently; a dirty one raises the banner. Read
+  // errors (locked/deleted file) are ignored — the next tick retries.
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      let raw: string;
+      try {
+        raw = await readDiagram(path);
+      } catch {
+        return;
+      }
+      if (!alive) return;
+      const lf = raw.replace(/\r\n?/g, "\n");
+      const last = lastDiskRef.current;
+      if (!last) {
+        lastDiskRef.current = { raw, lf };
+        return;
+      }
+      if (last.lf === lf) return;
+      lastDiskRef.current = { raw, lf };
+      if (pendingRef.current.dirty) {
+        setDiskBanner(true);
+      } else {
+        eolRef.current = detectEol(raw);
+        setSource(lf);
+        setStatus("idle");
+        log("editor: reloaded from disk path=" + path);
+      }
+    };
+    const t = setInterval(poll, RELOAD_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [path]);
+
+  /// Banner actions: Reload discards the dirty buffer and loads the disk
+  /// content; Keep editing dismisses until the next disk change.
+  const reloadFromDisk = () => {
+    const d = lastDiskRef.current;
+    if (!d) return;
+    eolRef.current = detectEol(d.raw);
+    setSource(d.lf);
+    setDirty(false);
+    setDiskBanner(false);
+    setStatus("idle");
+    log("editor: reload-from-disk path=" + path);
+  };
 
   const openFile = async () => {
     const p = await pickMermaidFile();
@@ -177,6 +245,13 @@ export function Editor({ path, name, onBack, onOpenFile }: Props) {
         </button>
       </header>
       {error && <div className="render-error">{error}</div>}
+      {diskBanner && (
+        <div className="disk-banner">
+          <span>File changed on disk.</span>
+          <button onClick={reloadFromDisk}>Reload</button>
+          <button onClick={() => setDiskBanner(false)}>Keep editing</button>
+        </div>
+      )}
       <div className={"split" + (dragging ? " dragging" : "")} ref={splitRef}>
         <div
           className="pane code-pane"

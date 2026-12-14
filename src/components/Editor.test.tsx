@@ -45,7 +45,7 @@ vi.mock("./Preview", () => ({
   Preview: () => <div className="preview-body" />,
 }));
 
-import { Editor, AUTOSAVE_MS } from "./Editor";
+import { Editor, AUTOSAVE_MS, RELOAD_POLL_MS } from "./Editor";
 import { readDiagram, saveDiagram } from "../lib/tauri";
 import { pickMermaidFile } from "../lib/filedialog";
 import { exportDiagram } from "../lib/export";
@@ -95,6 +95,10 @@ function edit(m: ReturnType<typeof mount>, text: string) {
 beforeEach(() => {
   vi.useFakeTimers();
   readMock.mockClear();
+  // Restore the default disk content: tests that override it with
+  // mockResolvedValue would otherwise leak into later tests (mockClear
+  // keeps the implementation).
+  readMock.mockResolvedValue(SAMPLE);
   saveMock.mockClear();
   pickMock.mockReset();
   exportMock.mockClear();
@@ -207,6 +211,78 @@ describe("Editor file load/save", () => {
     await act(async () => { await Promise.resolve(); });
     m.unmount();
     expect(saveMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Editor auto-reload (plan 033)", () => {
+  const NEXT = "flowchart TD\n  A[Start] --> B[End]\n  B --> C[New]\n";
+
+  it("reloads silently when the buffer is clean", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    readMock.mockResolvedValue(NEXT);
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS); });
+    expect(m.textarea().value).toBe(NEXT);
+    expect(m.container.querySelector(".disk-banner")).toBeNull();
+    m.dispose();
+  });
+
+  it("unchanged disk content is a no-op", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS * 3); });
+    expect(m.textarea().value).toBe(SAMPLE);
+    expect(m.container.querySelector(".disk-banner")).toBeNull();
+    m.dispose();
+  });
+
+  it("shows the banner and keeps edits when the buffer is dirty", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    edit(m, SAMPLE + "mine\n");
+    readMock.mockResolvedValue(NEXT);
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS); });
+    expect(m.container.querySelector(".disk-banner")).toBeTruthy();
+    expect(m.textarea().value).toBe(SAMPLE + "mine\n");
+    m.dispose();
+  });
+
+  it("Reload discards edits and loads the disk content", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    edit(m, "mine\n");
+    readMock.mockResolvedValue(NEXT);
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS); });
+    await act(async () => { m.toolbarButton("Reload").click(); });
+    expect(m.textarea().value).toBe(NEXT);
+    expect(m.container.querySelector(".dirty")).toBeNull();
+    expect(m.container.querySelector(".disk-banner")).toBeNull();
+    m.dispose();
+  });
+
+  it("Keep editing dismisses the banner until the next change", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    edit(m, "mine\n");
+    readMock.mockResolvedValue(NEXT);
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS); });
+    await act(async () => { m.toolbarButton("Keep editing").click(); });
+    expect(m.container.querySelector(".disk-banner")).toBeNull();
+    // Further polls with the same content must not re-arm the banner.
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS * 2); });
+    expect(m.container.querySelector(".disk-banner")).toBeNull();
+    m.dispose();
+  });
+
+  it("the app's own save does not raise the banner", async () => {
+    const m = mount();
+    await act(async () => { await Promise.resolve(); });
+    edit(m, "mine\n");
+    await act(async () => { m.saveButton().click(); });
+    readMock.mockResolvedValue("mine\n");
+    await act(async () => { await vi.advanceTimersByTimeAsync(RELOAD_POLL_MS * 2); });
+    expect(m.container.querySelector(".disk-banner")).toBeNull();
+    m.dispose();
   });
 });
 

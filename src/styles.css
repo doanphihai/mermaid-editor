@@ -142,3 +142,18 @@ button:disabled { opacity: 0.5; }
   padding: 6px 12px; font-family: Consolas, monospace; font-size: 12px;
   white-space: pre-wrap;
 }
+
+/* Disk-changed banner (plan 033): shown under the toolbar when the open file
+   changed on disk while the buffer is dirty. */
+.disk-banner {
+  display: flex; align-items: center; gap: 8px;
+  background: #fff6e0; color: #7a5b00;
+  border-bottom: 1px solid #f0dca0;
+  padding: 5px 12px; font-size: 12px;
+}
+.disk-banner button {
+  font-size: 12px; padding: 2px 10px;
+  border: 1px solid #d8c070; border-radius: 4px;
+  background: #fff; color: #7a5b00; cursor: pointer;
+}
+.disk-banner button:hover { background: #fdf3d7; }
