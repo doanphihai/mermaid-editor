@@ -2424,6 +2424,15 @@ export function nudgeParallel(
           const a = polys[i][ai], b = polys[i][ai + 1];
           for (let bi = 0; bi < polys[j].length - 1; bi++) {
             const c = polys[j][bi], d = polys[j][bi + 1];
+            // A segment that touches a polyline endpoint is an anchor run: sliding
+            // it drags the endpoint off its box edge (the fan anchor) and detaches
+            // the connector — big.mermaid i11's last segment slid 154.6px and left
+            // the endpoint 72px past the box corner. Only interior segments of a
+            // multi-segment polyline may slide; otherwise move the partner. A
+            // 2-point polyline is a single straight run with no interior, so it
+            // keeps the legacy slide-both-endpoints behaviour.
+            const iFixed = polys[i].length >= 3 && (ai === 0 || ai === polys[i].length - 2);
+            const jFixed = polys[j].length >= 3 && (bi === 0 || bi === polys[j].length - 2);
             if (a[0] === b[0] && c[0] === d[0]) {
               const dist = Math.abs(a[0] - c[0]);
               // Overlap along y is orientation-agnostic: use each segment's true
@@ -2440,16 +2449,17 @@ export function nudgeParallel(
               // lane, slide monotonically past it. If that direction is capped
               // by a box, retry from the current position in the mirror
               // direction (which also increases the partner distance).
-              let x = slideCol(seed, ylo, yhi, i, a, b, dir);
-              if (x === null) x = slideCol(a[0], ylo, yhi, i, a, b, -dir);
+              let x = iFixed ? null : slideCol(seed, ylo, yhi, i, a, b, dir);
+              if (x === null && !iFixed) x = slideCol(a[0], ylo, yhi, i, a, b, -dir);
               if (x !== null) {
                 polys[i][ai][0] = x; polys[i][ai + 1][0] = x;
                 log.push(`PARFIX ${x === seed ? "NUDGE" : "SLIDE"} p${pass} i${i} seg${ai} x ${oldx.toFixed(2)}->${x.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
                 improved = true;
-              } else {
-                // Both directions from i are capped (box or reach); move the
-                // partner j's segment instead — the pair is symmetric, so a
-                // clear lane on j's side resolves the same violation.
+              } else if (!jFixed) {
+                // i's slide is capped (box, reach) or its segment is an anchor
+                // run; move the partner j's segment instead — the pair is
+                // symmetric, so a clear lane on j's side resolves the same
+                // violation.
                 const yloj = Math.min(c[1], d[1]), yhiJ = Math.max(c[1], d[1]);
                 const dirj = c[0] >= a[0] ? 1 : -1;
                 const seedj = c[0] + dirj * (PARALLEL_MIN - dist + 0.01);
@@ -2476,13 +2486,17 @@ export function nudgeParallel(
               const seed = a[1] + dir * (PARALLEL_MIN - dist + 0.01);
               const xlo = Math.min(a[0], b[0]), xhi = Math.max(a[0], b[0]);
               const oldy = a[1];
-              let y = slideRow(seed, xlo, xhi, i, a, b, dir);
-              if (y === null) y = slideRow(a[1], xlo, xhi, i, a, b, -dir);
+              let y = iFixed ? null : slideRow(seed, xlo, xhi, i, a, b, dir);
+              if (y === null && !iFixed) y = slideRow(a[1], xlo, xhi, i, a, b, -dir);
               if (y !== null) {
                 polys[i][ai][1] = y; polys[i][ai + 1][1] = y;
                 log.push(`PARFIX ${y === seed ? "NUDGE" : "SLIDE"} p${pass} i${i} seg${ai} y ${oldy.toFixed(2)}->${y.toFixed(2)} (was ${dist.toFixed(2)} from j${j})`);
                 improved = true;
-              } else {
+              } else if (!jFixed) {
+                // i's slide is capped (box, reach) or its segment is an anchor
+                // run; move the partner j's segment instead — the pair is
+                // symmetric, so a clear lane on j's side resolves the same
+                // violation.
                 const xloj = Math.min(c[0], d[0]), xhiJ = Math.max(c[0], d[0]);
                 const dirj = c[1] >= a[1] ? 1 : -1;
                 const seedj = c[1] + dirj * (PARALLEL_MIN - dist + 0.01);

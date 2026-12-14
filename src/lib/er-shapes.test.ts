@@ -1116,4 +1116,29 @@ describe("plans/020 attachment alignment + parallel floor", () => {
     expect(Math.abs(polys[0][0][0] - polys[2][0][0])).toBeGreaterThanOrEqual(60);
     expect(log.some((l) => l.startsWith("PARFIX SLIDE"))).toBe(true);
   });
+
+  it("nudgeParallel never slides an anchor run off its endpoint", () => {
+    // big.mermaid regression: edge i11's LAST segment (the fan anchor run on
+    // `deliverable`) sat 21px from a partner's interior run. The old code slid
+    // that segment and dragged the endpoint 154.6px off the box. An anchor run
+    // (first/last segment of a multi-segment polyline) must not slide; the
+    // partner's interior run moves instead and the endpoint stays put.
+    const polys: Pt[][] = [
+      // i: 3 points; seg1 is the anchor run (last segment), vertical at 1608.84.
+      [[1400, 2900], [1608.84, 2900], [1608.84, 3037.34]],
+      // j: 5 points; seg1 is an INTERIOR vertical at 1587.84, 21px from i's run.
+      [[1500, 2800], [1587.84, 2800], [1587.84, 3000], [1526.4, 3000], [1526.4, 3037.34]],
+    ];
+    const log: string[] = [];
+    nudgeParallel(polys, new Map(), log);
+    // i's anchor run and its endpoint are untouched.
+    expect(polys[0][1][0]).toBeCloseTo(1608.84, 6);
+    expect(polys[0][2][0]).toBeCloseTo(1608.84, 6);
+    // j's interior run moved away to exactly PARALLEL_MIN from i's run.
+    expect(polys[1][1][0]).toBeCloseTo(1548.83, 2);
+    expect(Math.abs(polys[0][1][0] - polys[1][1][0])).toBeGreaterThanOrEqual(60);
+    // The fix was applied to the partner (-J), not to i's anchor run.
+    expect(log.some((l) => /PARFIX (NUDGE|SLIDE)-J /.test(l))).toBe(true);
+    expect(log.some((l) => /i0 seg1 /.test(l))).toBe(false);
+  });
 });

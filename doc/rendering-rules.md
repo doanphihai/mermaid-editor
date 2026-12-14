@@ -150,7 +150,11 @@ the moved edge stays clear of boxes and other edges (`edgeParClear`). A
 monotonic slide + mirror-direction fallback handles box-capped cases, and a
 partner-edge fallback slides the *other* edge of the pair when both of edge `i`'s
 slides fail. Accepted only when it strictly improves the worst gap (plans/011,
-020).
+020). A segment that touches a polyline endpoint is an *anchor run* and never
+slides (plans/028): for multi-segment polylines the first/last segment is pinned
+(`iFixed`/`jFixed`) and the pair is resolved by moving the partner's interior
+run instead, so a nudge can never drag an endpoint off its box. Two-point
+polylines keep the legacy slide-both-endpoints behaviour.
 
 ---
 
