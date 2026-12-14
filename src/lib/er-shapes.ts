@@ -294,19 +294,22 @@ const REFINE_PASSES = 6;
 /// cannot shuffle every connector onto a different edge for no gain.
 const SIDE_FLIP_PEN = 40;
 
-/// Per-rank-step penalty for the TARGET endpoint's side preference (plans/027).
-/// A left→right link prefers the target's sides top, left, right, bottom; a
-/// right→left link prefers top, right, left, bottom. The facing side beats the
-/// far side and bottom, so the search stops parking a connector on the side that
-/// faces away from its source. Weighted below CROSS_PEN (300) so a single
-/// crossing removal still beats a one-step downgrade, and above the length/turn
-/// terms so the preference is never ignored for a few px of detour. The value is
-/// sized so a two-rank-step downgrade (e.g. top→right, the huge-sample
-/// Person_BusinessEntity→Person_Person case) only wins when it saves more than
-/// 2·PEN of route cost; a smaller win keeps the target on its more preferred
-/// side. Crossings stay P0 because `xminSweep` still flips on a strict crossing
-/// decrease regardless of this term.
-const SIDE_PREF_PEN = 200;
+/// Per-rank-step penalty for an endpoint's side preference (plans/027 target,
+/// plans/029 vertical source/target). A left→right link prefers the target's
+/// sides top, left, right, bottom; a right→left link prefers top, right, left,
+/// bottom; a vertical link (source above target) prefers target top, left, right,
+/// bottom and source bottom, left, right, top. The facing side beats the far side
+/// and bottom, so the search stops parking a connector on the side that faces away
+/// from its source. Weighted below CROSS_PEN (300) so a single crossing removal
+/// still beats a one-step downgrade, and above the length/turn terms so the
+/// preference is never ignored for a few px of detour. The value is sized so a
+/// two-rank-step downgrade only wins when it saves more than 2·PEN of route cost;
+/// a smaller win keeps the endpoint on its more preferred side. The largest
+/// two-rank raw saving on huge-sample is ~431 (Person_Address→Person_BusinessEntity
+/// Address flipping its target top→right), so 2·PEN must exceed that: 2·250 = 500
+/// does, while a genuine two-rank win (Sales_CreditCard→Sales_SalesOrderHeader,
+/// margin 113) still clears it. A one-step downgrade (250) stays below CROSS_PEN.
+const SIDE_PREF_PEN = 250;
 
 /// Cap on coordinate-descent passes in `rearrangeSides` (plans/017). Each pass
 /// tries every endpoint on every side and keeps the single best improving move;
@@ -479,7 +482,12 @@ function attachSide(box: GBox, other: GBox): { side: Side; cross: number } {
 /// right, bottom; a right→left link prefers top, right, left, bottom. The facing
 /// side (left for left→right, right for right→left) beats the far side and
 /// bottom; top is always the most preferred.
-export function targetSideOrder(fromLeft: boolean): Side[] {
+///
+/// A vertical link (source ABOVE target, plans/029) prefers top, left, right,
+/// bottom regardless of `fromLeft`: the facing side is top, then the flanks,
+/// then the far side.
+export function targetSideOrder(fromLeft: boolean, fromAbove = false): Side[] {
+  if (fromAbove) return ["top", "left", "right", "bottom"];
   return fromLeft
     ? ["top", "left", "right", "bottom"]
     : ["top", "right", "left", "bottom"];
@@ -487,8 +495,22 @@ export function targetSideOrder(fromLeft: boolean): Side[] {
 
 /// 0-based rank of `side` in the target preference order for a link of the given
 /// direction (0 = most preferred). Used as a soft penalty in the side searches.
-export function targetSideRank(side: Side, fromLeft: boolean): number {
-  return targetSideOrder(fromLeft).indexOf(side);
+export function targetSideRank(side: Side, fromLeft: boolean, fromAbove = false): number {
+  return targetSideOrder(fromLeft, fromAbove).indexOf(side);
+}
+
+/// Preferred SOURCE-side order for a link whose source sits ABOVE its target
+/// (plans/029): bottom, left, right, top — the facing side first, then the
+/// flanks, then the far side. A source that is NOT above its target keeps the
+/// rank default (top) and pays no source preference; the rule only covers
+/// A above B.
+export function sourceSideOrder(fromAbove: boolean): Side[] {
+  return fromAbove ? ["bottom", "left", "right", "top"] : ["top", "left", "right", "bottom"];
+}
+
+/// 0-based rank of `side` in the source preference order (0 = most preferred).
+export function sourceSideRank(side: Side, fromAbove: boolean): number {
+  return sourceSideOrder(fromAbove).indexOf(side);
 }
 
 /// xminSweep acceptance predicate. `worse` marks a target-end flip that moves
@@ -2667,16 +2689,24 @@ function routeRelationships(svg: string): string {
   for (let pass = 0; pass < ripupPasses; pass++) {
     let improved = false;
     for (let i = 0; i < polys.length; i++) {
-      // Direction of this link for the target-side preference (plans/027).
+      // Direction of this link for the side preferences (plans/027 target,
+      // plans/029 vertical source/target).
       const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
       const fromLeft = !!ba && !!bb && ba.cx <= bb.cx;
+      const fromAbove = !!ba && !!bb && ba.cy < bb.cy;
       for (let end = 0; end < 2; end++) {
         const cur = arranged[i][end];
         if (!cur) continue;
-        // Target endpoint (end 1) carries the side-preference penalty; the source
-        // (end 0) keeps its rank side and pays nothing.
+        // Target endpoint (end 1) carries the target-side preference; a source
+        // above its target (plans/029) carries the vertical source preference
+        // (bottom, left, right, top). Any other source keeps its rank side and
+        // pays nothing.
         const prefOf = (side: Side) =>
-          end === 1 ? SIDE_PREF_PEN * targetSideRank(side, fromLeft) : 0;
+          end === 1
+            ? SIDE_PREF_PEN * targetSideRank(side, fromLeft, fromAbove)
+            : end === 0 && fromAbove
+              ? SIDE_PREF_PEN * sourceSideRank(side, true)
+              : 0;
         const obs = polys.filter((_, j) => j !== i && _.length);
         const curCost = routeCost(polys[i], obs);
         let bestSide = cur.side;
@@ -2732,18 +2762,26 @@ function routeRelationships(svg: string): string {
       let improved = false;
       for (let i = 0; i < polys.length; i++) {
         if (!polys[i].length) continue;
-        // Direction of this link for the target-side preference (plans/027).
+        // Direction of this link for the side preferences (plans/027 target,
+        // plans/029 vertical source/target).
         const ba = boxes.get(rels[i].ids[0]), bb = boxes.get(rels[i].ids[1]);
         const fromLeft = !!ba && !!bb && ba.cx <= bb.cx;
+        const fromAbove = !!ba && !!bb && ba.cy < bb.cy;
         for (let end = 0; end < 2; end++) {
           const cur = arranged[i][end];
           if (!cur) continue;
-          // Target endpoint (end 1) carries the side-preference penalty: it breaks
-          // ties between equal-crossing candidates AND gates flips away from the
-          // preferred side (see acceptance below), so crossings stay P0 for the
-          // source end and for preference-neutral target flips.
+          // The target endpoint (end 1) carries the target-side preference: it
+          // breaks ties between equal-crossing candidates AND gates flips away
+          // from the preferred side (see acceptance below). A source above its
+          // target (plans/029) carries the vertical source preference
+          // (bottom, left, right, top); any other source keeps its rank side and
+          // pays nothing.
           const prefOf = (side: Side) =>
-            end === 1 ? SIDE_PREF_PEN * targetSideRank(side, fromLeft) : 0;
+            end === 1
+              ? SIDE_PREF_PEN * targetSideRank(side, fromLeft, fromAbove)
+              : end === 0 && fromAbove
+                ? SIDE_PREF_PEN * sourceSideRank(side, true)
+                : 0;
           const obs = polys.filter((_, j) => j !== i && _.length);
           const curCost = routeCost(polys[i], obs);
           const curCross = crossingsOf(polys, i);
@@ -2759,12 +2797,20 @@ function routeRelationships(svg: string): string {
             polys[i] = cand;
             const xc = crossingsOf(polys, i);
             polys[i] = saved;
-            // A target-end flip away from its preferred side must pay for itself:
-            // the penalty-adjusted cost may not rise. Without this gate a flip
-            // that saves one crossing is accepted at any cost, which overrode the
-            // preference (huge-sample i29: top→bottom, cross 3→2, cost +2414).
-            const worse = end === 1 &&
-              targetSideRank(alt, fromLeft) > targetSideRank(cur.side, fromLeft);
+            // A flip away from its preferred side must pay for itself: the
+            // penalty-adjusted cost may not rise. Without this gate a flip that
+            // saves one crossing is accepted at any cost, which overrode the
+            // preference (huge-sample i29: top→bottom, cross 3→2, cost +2414;
+            // and i4's source bottom→top flip, cross 2→0 at +2524.8). The rank
+            // covers the target end (plans/027) and, on vertical links, the
+            // source end (plans/029); a preference-free end never gates.
+            const rankOf = (side: Side) =>
+              end === 1
+                ? targetSideRank(side, fromLeft, fromAbove)
+                : end === 0 && fromAbove
+                  ? sourceSideRank(side, true)
+                  : -1;
+            const worse = rankOf(alt) > rankOf(cur.side);
             if (xminAccepts(worse, xc, bestCross, c, bestCost)) {
               bestCross = xc; bestCost = c; bestSide = alt;
             }

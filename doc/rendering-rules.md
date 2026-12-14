@@ -223,21 +223,28 @@ cross coordinate (clamped into `[cornerFloor, sideLen − cornerFloor]`), so a l
 connector drops straight into the target instead of fanning off-centre
 (plans/020).
 
-### R4.7 Target-endpoint side preference
-A connector's **target** endpoint only (never the source) prefers attachment sides
-in a direction-dependent order: a left→right link prefers top, left, right, bottom;
-a right→left link prefers top, right, left, bottom. `targetSideOrder(fromLeft)` /
-`targetSideRank(side, fromLeft)` encode the order and `fromLeft` is
-`source.cx <= target.cx`. It is a **soft** penalty, not a hard constraint:
-`SIDE_PREF_PEN = 200` per preference rank (rank 0 = most preferred, so the best
-side pays 0) is added to `routeCost` in the side rip-up acceptance and as the
-`XMIN` tie-break, so a genuine crossing reduction (Priority 0) can still override
-it. `SIDE_PREF_PEN` is sized so a two-rank downgrade (2·PEN = 400) outweighs the
-largest raw-cost advantage seen on huge-sample (~360, edge `_26` flipping top→right)
-and a single-rank step (200) stays below `CROSS_PEN = 300`, so one crossing can
-still beat one preference step. The term is deliberately **not** in `arrangeCost`
-(the blind pre-pass proxy): adding it there broke the hop test via a greedy cascade
-(plans/027).
+### R4.7 Endpoint side preference (target + vertical source)
+A connector's endpoints prefer attachment sides in a direction-dependent order.
+The **target** endpoint always carries a preference: a left→right link prefers
+top, left, right, bottom; a right→left link prefers top, right, left, bottom.
+`targetSideOrder(fromLeft, fromAbove)` / `targetSideRank(side, fromLeft,
+fromAbove)` encode the order; `fromLeft` is `source.cx <= target.cx`. A
+**vertical** link (source above target, `fromAbove`) prefers target top, left,
+right, bottom regardless of `fromLeft` (the facing side is top). The **source**
+endpoint carries a preference only when it sits above its target:
+`sourceSideOrder(fromAbove)` / `sourceSideRank(side, fromAbove)` give bottom,
+left, right, top — the facing side first, then the flanks, then the far side
+(plans/029). A source that is not above its target pays no source preference.
+It is a **soft** penalty, not a hard constraint: `SIDE_PREF_PEN = 250` per
+preference rank (rank 0 = most preferred, so the best side pays 0) is added to
+`routeCost` in the side rip-up acceptance and as the `XMIN` tie-break, so a
+genuine crossing reduction can still override it. `SIDE_PREF_PEN` is sized so a
+two-rank downgrade (2·PEN = 500) outweighs the largest raw-cost advantage seen
+on huge-sample (~431, edge `_4` Person_Address→Person_BusinessEntityAddress
+flipping its target top→right) and a single-rank step (250) stays below
+`CROSS_PEN = 300`, so one crossing can still beat one preference step. The term
+is deliberately **not** in `arrangeCost` (the blind pre-pass proxy): adding it
+there broke the hop test via a greedy cascade (plans/027).
 
 ---
 
@@ -333,8 +340,11 @@ _65/_66 parallel pair to 0.00px).
 `xminSweep` carries the plans/027 target-side gate. A target-end (end 1) flip
 that moves AWAY from the preferred side (`worse`) is only accepted when its
 penalty-adjusted cost does not rise above the current best (`xminAccepts`);
-preference-neutral flips and source-end flips stay crossing-first. Without the
-gate a crossing-saving flip was taken at any cost and overrode the preference
+preference-neutral flips stay crossing-first. On a vertical link (source above
+target) the gate also covers the **source** end (plans/029): a source-end flip
+away from bottom→left→right→top is gated the same way, while a source that is
+not above its target never gates (`rankOf` returns -1). Without the gate a
+crossing-saving flip was taken at any cost and overrode the preference
 (huge-sample i29: Person_PersonPhone top→bottom, cross 3→2, adj cost 6521 vs
 bestCost 3507). The gate refuses it, so the target stays on top; the same gate
 dropped the i17/i39/i52 top→left/top→bottom flips. Crossings rose 62→70 as the

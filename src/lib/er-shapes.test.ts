@@ -33,6 +33,8 @@ import {
   nudgeParallel,
   targetSideOrder,
   targetSideRank,
+  sourceSideOrder,
+  sourceSideRank,
   xminAccepts,
   type Side,
   type GBox,
@@ -828,6 +830,69 @@ describe("target side preference", () => {
     expect(xminAccepts(false, 3, 3, 3600, 3507)).toBe(false);
     // No crossing change and no cost gain is never taken.
     expect(xminAccepts(true, 3, 3, 3507, 3507)).toBe(false);
+  });
+});
+
+/// Vertical-link side preference (plans/029). For a link A → B with A ABOVE B
+/// (A.cy < B.cy) the SOURCE prefers bottom, left, right, top and the TARGET
+/// prefers top, left, right, bottom (facing side first, then flanks, then far
+/// side), regardless of the horizontal direction. A source that is NOT above its
+/// target keeps the rank default and pays no source preference. These tests pin
+/// the pure order/rank helpers and show the full pipeline attaching a vertical
+/// link bottom→top.
+describe("vertical side preference", () => {
+  it("orders the source sides bottom-first when the source is above", () => {
+    expect(sourceSideOrder(true)).toEqual(["bottom", "left", "right", "top"]);
+    // A source that is not above keeps the rank default (top first).
+    expect(sourceSideOrder(false)).toEqual(["top", "left", "right", "bottom"]);
+  });
+
+  it("ranks the source's facing bottom above the flanks and far top", () => {
+    expect(sourceSideRank("bottom", true)).toBe(0);
+    expect(sourceSideRank("left", true)).toBe(1);
+    expect(sourceSideRank("right", true)).toBe(2);
+    expect(sourceSideRank("top", true)).toBe(3);
+  });
+
+  it("orders the target sides top-first for a vertical link either way", () => {
+    // fromAbove forces top, left, right, bottom regardless of fromLeft.
+    expect(targetSideOrder(true, true)).toEqual(["top", "left", "right", "bottom"]);
+    expect(targetSideOrder(false, true)).toEqual(["top", "left", "right", "bottom"]);
+    // The default (fromAbove omitted) keeps the plans/027 horizontal orders.
+    expect(targetSideOrder(true)).toEqual(["top", "left", "right", "bottom"]);
+    expect(targetSideOrder(false)).toEqual(["top", "right", "left", "bottom"]);
+  });
+
+  it("ranks the vertical target's facing top above flanks and far bottom", () => {
+    expect(targetSideRank("top", false, true)).toBe(0);
+    expect(targetSideRank("left", false, true)).toBe(1);
+    expect(targetSideRank("right", false, true)).toBe(2);
+    expect(targetSideRank("bottom", false, true)).toBe(3);
+  });
+
+  it("attaches a vertical link from the source's bottom to the target's top", () => {
+    // Source S above target T, both centred on x = 400. After the 207x92 growth
+    // (top edge fixed) S spans y ∈ [71.875, 163.875] and T y ∈ [371.875,
+    // 463.875]; S.cy < T.cy so the link is vertical. The single-edge fan anchor
+    // centres both ends on x = 400, so the connector must run straight down from
+    // S's bottom edge (y = 163.875) to T's top edge (y = 371.875).
+    const svg =
+      `<svg class="erDiagram" viewBox="0 0 800 600">` +
+      node("er-entity-S-0", 400, 100) +
+      node("er-entity-T-1", 400, 400) +
+      `<path class="relationshipLine" data-id="id_entity-S-0_entity-T-1_0" d="M400,163.875 L400,371.875" stroke="#333" fill="none"/>` +
+      `</svg>`;
+    const out = applyErShapeFixes(svg);
+    const d = /data-id="id_entity-S-0_entity-T-1_0"[^>]*\bd="([^"]*)"/.exec(out)![1];
+    const first = /M([\d.-]+) ([\d.-]+)/.exec(d)!;
+    const last = /L([\d.-]+) ([\d.-]+)\s*$/.exec(d)!;
+    // Starts on S's bottom edge, centred.
+    expect(Number(first[1])).toBeCloseTo(400, 1);
+    expect(Number(first[2])).toBeCloseTo(163.875, 1);
+    // Ends on T's top edge, centred — NOT on T's bottom (463.875) or S's top.
+    expect(Number(last[1])).toBeCloseTo(400, 1);
+    expect(Number(last[2])).toBeCloseTo(371.875, 1);
+    expect(Number(last[2])).not.toBeCloseTo(463.875, 1);
   });
 });
 

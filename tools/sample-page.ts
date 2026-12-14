@@ -1,8 +1,8 @@
-// One-off harness: renders notes/sample.mermaid (which uses ||--|{ oneOrMore)
+// One-off harness: renders samples/sample.mermaid (which uses ||--|{ oneOrMore)
 // through the REAL renderMermaid path so the headless DOM dump shows the
 // actual marker markup the app produces (plans/021 verification).
 import { renderMermaid } from "../src/lib/mermaid";
-import src from "../notes/sample.mermaid";
+import src from "../samples/sample.mermaid";
 
 const el = document.getElementById("out") as HTMLElement;
 Promise.all([
