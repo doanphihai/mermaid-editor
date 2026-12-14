@@ -44,3 +44,4 @@ tools/sample.svg
 tools/perf-entry.mjs
 
 test_diagrams/
+tools/big*
