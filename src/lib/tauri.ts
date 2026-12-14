@@ -19,3 +19,12 @@ export const renameDiagram = (path: string, newName: string) =>
 /// plain number array over invoke.
 export const saveExport = (path: string, data: number[]) =>
   invoke<void>("save_export", { path, data });
+/// Remember a file opened from disk so Home lists it (plan 031).
+export const noteOpenFile = (path: string) =>
+  invoke<void>("note_opened_file", { path });
+/// Recent-open files as Home rows, newest first, marked origin "local".
+export const listRecentFiles = () =>
+  invoke<DiagramMeta[]>("list_recent_files");
+/// Drop one entry from the recent list; the file itself is untouched.
+export const forgetRecentFile = (path: string) =>
+  invoke<void>("forget_recent_file", { path });

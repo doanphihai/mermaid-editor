@@ -71,6 +71,14 @@ button:disabled { opacity: 0.5; }
   border-radius: 999px; padding: 2px 10px; font-size: 12px;
 }
 
+/* Marks a Home row as a file opened from disk rather than the workspace
+   (plan 031). Warm accent so it reads as "external" at a glance. */
+.local-badge {
+  margin-left: 8px; background: #fdf3e3; border: 1px solid #e8c98a;
+  color: #9a6b1f; border-radius: 999px; padding: 2px 8px;
+  font-size: 11px; font-weight: 600; vertical-align: middle;
+}
+
 /* ---------- Editor ---------- */
 .editor { display: flex; flex-direction: column; height: 100%; }
 .editor-toolbar {

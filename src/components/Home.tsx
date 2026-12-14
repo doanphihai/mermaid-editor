@@ -9,6 +9,8 @@ import {
   createDiagram,
   deleteDiagram,
   renameDiagram,
+  listRecentFiles,
+  forgetRecentFile,
 } from "../lib/tauri";
 import { pickMermaidFile } from "../lib/filedialog";
 
@@ -27,6 +29,9 @@ interface Props {
 export function Home({ onOpen, onOpenFile }: Props) {
   const [folder, setFolder] = useState("");
   const [items, setItems] = useState<DiagramMeta[]>([]);
+  /// Files opened from disk (plan 031), newest first. Merged into the table
+  /// after the workspace rows, deduped by path.
+  const [recent, setRecent] = useState<DiagramMeta[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async (dir: string) => {
@@ -38,6 +43,14 @@ export function Home({ onOpen, onOpenFile }: Props) {
     }
   }, []);
 
+  const refreshRecent = useCallback(async () => {
+    try {
+      setRecent(await listRecentFiles());
+    } catch {
+      // A missing recent list is not an error worth surfacing.
+    }
+  }, []);
+
   useEffect(() => {
     defaultWorkspace()
       .then((dir) => {
@@ -45,7 +58,14 @@ export function Home({ onOpen, onOpenFile }: Props) {
         return refresh(dir);
       })
       .catch((e) => setError(String(e)));
-  }, [refresh]);
+    refreshRecent();
+  }, [refresh, refreshRecent]);
+
+  /// Workspace rows first, then recent local files not already listed.
+  const rows = [
+    ...items,
+    ...recent.filter((r) => !items.some((i) => i.path === r.path)),
+  ];
 
   const pickFolder = async () => {
     const dir = await open({ directory: true });
@@ -69,6 +89,7 @@ export function Home({ onOpen, onOpenFile }: Props) {
       await refresh(folder);
       const meta = items.find((i) => i.path === path) ?? {
         name, path, space: "", modified: 0, size: 0, diagram_type: "flowchart",
+        origin: "workspace",
       };
       onOpen(meta);
     } catch (e) {
@@ -87,6 +108,12 @@ export function Home({ onOpen, onOpenFile }: Props) {
     if (!name) return;
     await renameDiagram(meta.path, name);
     await refresh(folder);
+  };
+
+  /// Drop a local-file row from the recent list; the file stays on disk.
+  const forget = async (meta: DiagramMeta) => {
+    await forgetRecentFile(meta.path);
+    await refreshRecent();
   };
 
   const fmtDate = (s: number) =>
@@ -114,19 +141,32 @@ export function Home({ onOpen, onOpenFile }: Props) {
           </tr>
         </thead>
         <tbody>
-          {items.map((m) => (
-            <tr key={m.path} onClick={() => onOpen(m)}>
-              <td className="name">{m.name}</td>
-              <td>{m.space || "—"}</td>
-              <td><span className="type-badge">{m.diagram_type || "?"}</span></td>
-              <td>{fmtDate(m.modified)}</td>
-              <td className="right" onClick={(e) => e.stopPropagation()}>
-                <button onClick={() => rename(m)}>Rename</button>
-                <button onClick={() => remove(m)}>Delete</button>
-              </td>
-            </tr>
-          ))}
-          {items.length === 0 && (
+          {rows.map((m) => {
+            const local = m.origin === "local";
+            return (
+              <tr key={m.path} onClick={() => onOpen(m)}>
+                <td className="name">
+                  {m.name}
+                  {local && <span className="local-badge">local</span>}
+                </td>
+                {/* Local rows show their full folder so the origin is clear. */}
+                <td>{m.space || "—"}</td>
+                <td><span className="type-badge">{m.diagram_type || "?"}</span></td>
+                <td>{fmtDate(m.modified)}</td>
+                <td className="right" onClick={(e) => e.stopPropagation()}>
+                  {local ? (
+                    <button onClick={() => forget(m)}>Forget</button>
+                  ) : (
+                    <>
+                      <button onClick={() => rename(m)}>Rename</button>
+                      <button onClick={() => remove(m)}>Delete</button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+          {rows.length === 0 && (
             <tr><td colSpan={5} className="empty">No diagrams yet — create one.</td></tr>
           )}
         </tbody>

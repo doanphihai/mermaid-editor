@@ -25,6 +25,9 @@ pub struct DiagramMeta {
     pub size: u64,
     /// Detected mermaid diagram type (e.g. "flowchart", "erDiagram").
     pub diagram_type: String,
+    /// Where the row came from: "workspace" (listed folder) or "local"
+    /// (a file opened from disk, plan 031). Home marks local rows.
+    pub origin: String,
 }
 
 /// Detect the mermaid diagram type from source text.
@@ -172,6 +175,7 @@ fn walk(folder: &Path, out: &mut Vec<DiagramMeta>, root: &Path) {
                 modified,
                 size: meta.len(),
                 diagram_type,
+                origin: "workspace".to_string(),
             });
         }
     }
@@ -301,6 +305,93 @@ fn save_export(path: String, data: Vec<u8>) -> Result<(), String> {
     fs::write(&path, data).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Cap on the recent-open list (plan 031).
+const RECENT_CAP: usize = 20;
+
+/// Record `path` at the front of the recent list: drop any existing equal
+/// entry first, then truncate to `cap`. Pure so it is unit-testable.
+fn note_path(list: &mut Vec<String>, path: &str, cap: usize) {
+    list.retain(|p| p != path);
+    list.insert(0, path.to_string());
+    list.truncate(cap);
+}
+
+/// Resolve (and create) the recent-open list file location (plan 031).
+fn recent_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("recent_files.json"))
+}
+
+/// Load the recent-open list; a missing or corrupt file reads as empty.
+fn load_recent(app: &tauri::AppHandle) -> Vec<String> {
+    let Ok(path) = recent_path(app) else { return Vec::new() };
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn store_recent(app: &tauri::AppHandle, list: &[String]) -> Result<(), String> {
+    let path = recent_path(app)?;
+    let json = serde_json::to_string(list).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+/// Remember a file opened from disk so Home can list it (plan 031).
+#[tauri::command]
+fn note_opened_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let mut list = load_recent(&app);
+    note_path(&mut list, &path, RECENT_CAP);
+    store_recent(&app, &list)
+}
+
+/// Drop one entry from the recent list; the file itself is untouched.
+#[tauri::command]
+fn forget_recent_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let mut list = load_recent(&app);
+    list.retain(|p| p != &path);
+    store_recent(&app, &list)
+}
+
+/// List recent-open files as Home rows, newest first (plan 031). Paths that
+/// no longer exist are skipped; each row is marked `origin: "local"`.
+#[tauri::command]
+fn list_recent_files(app: tauri::AppHandle) -> Result<Vec<DiagramMeta>, String> {
+    let mut out = Vec::new();
+    for path in load_recent(&app) {
+        let p = PathBuf::from(&path);
+        let Ok(meta) = fs::metadata(&p) else { continue };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let name = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Untitled".into());
+        let diagram_type = fs::read_to_string(&p)
+            .map(|s| detect_diagram_type(&s))
+            .unwrap_or_else(|_| "unknown".to_string());
+        let space = p
+            .parent()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_default();
+        out.push(DiagramMeta {
+            name,
+            path,
+            space,
+            modified,
+            size: meta.len(),
+            diagram_type,
+            origin: "local".to_string(),
+        });
+    }
+    Ok(out)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -314,7 +405,10 @@ pub fn run() {
             rename_diagram,
             append_log,
             read_log,
-            save_export
+            save_export,
+            note_opened_file,
+            list_recent_files,
+            forget_recent_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -405,5 +499,19 @@ mod tests {
         assert!(safe_join(&dir, "ok.mmd").is_ok());
         assert!(safe_join(&dir, "../evil.mmd").is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn note_path_dedupes_front_inserts_and_caps() {
+        let mut list = vec!["b".to_string(), "c".to_string()];
+        note_path(&mut list, "a", 20);
+        assert_eq!(list, vec!["a", "b", "c"]);
+        // Re-opening an existing path moves it to the front, no duplicate.
+        note_path(&mut list, "c", 20);
+        assert_eq!(list, vec!["c", "a", "b"]);
+        // Cap truncates from the tail.
+        let mut small = vec!["x".to_string(), "y".to_string(), "z".to_string()];
+        note_path(&mut small, "w", 2);
+        assert_eq!(small, vec!["w", "x"]);
     }
 }

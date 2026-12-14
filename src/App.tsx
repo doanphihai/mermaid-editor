@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { DiagramMeta, View } from "./types";
 import { fileNameOf } from "./lib/filedialog";
+import { noteOpenFile } from "./lib/tauri";
 import { Home } from "./components/Home";
 import { Editor } from "./components/Editor";
 
@@ -14,8 +15,12 @@ export function App() {
   /// Open an arbitrary file on disk (Home's "Open file…" or the editor's
   /// "Open…" button). The Editor's `key={view.path}` remounts it per file,
   /// so switching files reloads the buffer and flushes any pending save.
-  const openFile = (path: string) =>
+  /// The path is noted in the recent list so Home keeps an entry for it
+  /// (plan 031); a note failure must not block opening.
+  const openFile = (path: string) => {
+    noteOpenFile(path).catch(() => {});
     setView({ kind: "editor", path, name: fileNameOf(path) });
+  };
 
   if (view.kind === "editor") {
     return (
