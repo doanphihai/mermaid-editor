@@ -54,6 +54,6 @@ the new SVG (viewBox `-481.812 -661.25 3009.762 5419.25`):
 - `edge-pairs.mjs` → min 8.00 px = hop-arc crossings (by design), same coords as
   the plan-011 baseline.
 - `gap-scan.mjs` → all pairs above floors; `<==` flags are boundary artifacts.
-- Documented pinned cases survive: plume↔flight_line still the 4-corner zigzag;
+- Documented pinned cases survive: gamma↔beta still the 4-corner zigzag;
   the 47.38 px pinned pair unchanged.
 - `vitest` → 42/42. `tsc --noEmit` → clean.

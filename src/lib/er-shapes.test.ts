@@ -627,8 +627,8 @@ describe("stripErNotes", () => {
   it("strips trailing notes from attribute lines inside entity blocks", () => {
     const src = [
       "erDiagram",
-      "  flight_chunk {",
-      '    text chunk_id PK "line#chunk"',
+      "  alpha {",
+      '    text chunk_key PK "line#chunk"',
       "    text line_id FK",
       '    timestamptz observed_on "observation.START_TIME, stored as UTC"',
       "  }",
@@ -637,7 +637,7 @@ describe("stripErNotes", () => {
     expect(out).not.toContain("line#chunk");
     expect(out).not.toContain("observation.START_TIME");
     // Keys and names survive.
-    expect(out).toContain("text chunk_id PK");
+    expect(out).toContain("text chunk_key PK");
     expect(out).toContain("text line_id FK");
   });
 
@@ -919,14 +919,14 @@ describe("groupEntities", () => {
     // level is the mean (156.25), so A moves down 100 and C up 100.
     const svg =
       `<svg class="erDiagram" viewBox="0 0 800 400">` +
-      node("er-entity-pp_line_view-0", 75, 28.125) +
-      node("er-entity-observable_site-0", 275, 128.125) +
-      node("er-entity-flight_chunk-0", 475, 228.125) +
+      node("er-entity-zeta-0", 75, 28.125) +
+      node("er-entity-delta-0", 275, 128.125) +
+      node("er-entity-alpha-0", 475, 228.125) +
       `</svg>`;
     const out = groupEntities(svg);
-    const a = rectOf(out, "pp_line_view");
-    const b = rectOf(out, "observable_site");
-    const c = rectOf(out, "flight_chunk");
+    const a = rectOf(out, "zeta");
+    const b = rectOf(out, "delta");
+    const c = rectOf(out, "alpha");
     expect(a[3]).toBeCloseTo(156.25, 6);
     expect(b[3]).toBeCloseTo(156.25, 6);
     expect(c[3]).toBeCloseTo(156.25, 6);
@@ -935,34 +935,34 @@ describe("groupEntities", () => {
   it("aligns a top group to the mean of their tops", () => {
     const svg =
       `<svg class="erDiagram" viewBox="0 0 800 400">` +
-      node("er-entity-pp_chunk_view-0", 75, 28.125) +
-      node("er-entity-chunk_wind-0", 275, 128.125) +
-      node("er-entity-plume-0", 475, 228.125) +
+      node("er-entity-eta-0", 75, 28.125) +
+      node("er-entity-theta-0", 275, 128.125) +
+      node("er-entity-gamma-0", 475, 228.125) +
       `</svg>`;
     const out = groupEntities(svg);
-    const a = rectOf(out, "pp_chunk_view");
-    const b = rectOf(out, "chunk_wind");
-    const c = rectOf(out, "plume");
+    const a = rectOf(out, "eta");
+    const b = rectOf(out, "theta");
+    const c = rectOf(out, "gamma");
     expect(a[1]).toBeCloseTo(100, 6);
     expect(b[1]).toBeCloseTo(100, 6);
     expect(c[1]).toBeCloseTo(100, 6);
   });
 
   it("clamps the level so a x-overlapping box below keeps the 121px gap", () => {
-    // Bottom group A/B with mean 106.25, but free box `deliverable` sits below A
+    // Bottom group A/B with mean 106.25, but free box `kappa` sits below A
     // at top 211.875: hi = 211.875 - 121 = 90.875 < mean, so the level clamps to
-    // 90.875 and the A..deliverable gap is exactly GAP_Y. B still aligns, and the
+    // 90.875 and the A..kappa gap is exactly GAP_Y. B still aligns, and the
     // free box never moves.
     const svg =
       `<svg class="erDiagram" viewBox="0 0 800 400">` +
-      node("er-entity-pp_line_view-0", 75, 28.125) +
-      node("er-entity-observable_site-0", 275, 128.125) +
-      node("er-entity-deliverable-0", 75, 240) +
+      node("er-entity-zeta-0", 75, 28.125) +
+      node("er-entity-delta-0", 275, 128.125) +
+      node("er-entity-kappa-0", 75, 240) +
       `</svg>`;
     const out = groupEntities(svg);
-    const a = rectOf(out, "pp_line_view");
-    const b = rectOf(out, "observable_site");
-    const d = rectOf(out, "deliverable");
+    const a = rectOf(out, "zeta");
+    const b = rectOf(out, "delta");
+    const d = rectOf(out, "kappa");
     expect(a[3]).toBeCloseTo(90.875, 6);
     expect(b[3]).toBeCloseTo(90.875, 6);
     expect(d[1] - a[3]).toBeCloseTo(121, 6);
@@ -975,12 +975,12 @@ describe("groupEntities", () => {
     // the pass must not move either.
     const svg =
       `<svg class="erDiagram" viewBox="0 0 800 400">` +
-      node("er-entity-pp_line_view-0", 75, 28.125) +
-      node("er-entity-observable_site-0", 150, 128.125) +
+      node("er-entity-zeta-0", 75, 28.125) +
+      node("er-entity-delta-0", 150, 128.125) +
       `</svg>`;
     const out = groupEntities(svg);
-    expect(rectOf(out, "pp_line_view")).toEqual([0, 0, 150, 56.25]);
-    expect(rectOf(out, "observable_site")).toEqual([75, 100, 225, 156.25]);
+    expect(rectOf(out, "zeta")).toEqual([0, 0, 150, 56.25]);
+    expect(rectOf(out, "delta")).toEqual([75, 100, 225, 156.25]);
   });
 
   it("aligns the group bottoms through the full pipeline", () => {
@@ -989,14 +989,14 @@ describe("groupEntities", () => {
     // the earlier passes may have shifted them.
     const svg =
       `<svg class="erDiagram" viewBox="0 0 1200 600" style="max-width:1200px">` +
-      node("er-entity-pp_line_view-0", 103, 46) +
-      node("er-entity-observable_site-0", 503, 246) +
-      node("er-entity-flight_chunk-0", 903, 446) +
+      node("er-entity-zeta-0", 103, 46) +
+      node("er-entity-delta-0", 503, 246) +
+      node("er-entity-alpha-0", 903, 446) +
       `</svg>`;
     const out = applyErShapeFixes(svg);
-    const a = rectOf(out, "pp_line_view");
-    const b = rectOf(out, "observable_site");
-    const c = rectOf(out, "flight_chunk");
+    const a = rectOf(out, "zeta");
+    const b = rectOf(out, "delta");
+    const c = rectOf(out, "alpha");
     expect(a[3]).toBeCloseTo(b[3], 6);
     expect(b[3]).toBeCloseTo(c[3], 6);
   });
@@ -1134,7 +1134,7 @@ describe("plans/020 attachment alignment + parallel floor", () => {
       [[1903.559, 2261.5], [1903.559, 3766.75]],
     ];
     const boxes = new Map<string, GBox>([
-      ["flight_line", box(1900, 700, 2020, 781.5)], // segment start on its bottom edge
+      ["beta", box(1900, 700, 2020, 781.5)], // segment start on its bottom edge
     ]);
     const log: string[] = [];
     nudgeParallel(polys, boxes, log);
@@ -1184,7 +1184,7 @@ describe("plans/020 attachment alignment + parallel floor", () => {
 
   it("nudgeParallel never slides an anchor run off its endpoint", () => {
     // big.mermaid regression: edge i11's LAST segment (the fan anchor run on
-    // `deliverable`) sat 21px from a partner's interior run. The old code slid
+    // `kappa`) sat 21px from a partner's interior run. The old code slid
     // that segment and dragged the endpoint 154.6px off the box. An anchor run
     // (first/last segment of a multi-segment polyline) must not slide; the
     // partner's interior run moves instead and the endpoint stays put.

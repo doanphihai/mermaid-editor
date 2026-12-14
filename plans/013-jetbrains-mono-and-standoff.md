@@ -27,7 +27,7 @@ geometry. Rebuilt `tools/elk-full-page.js`, re-rendered headless Edge, extracted
 ## Change 2 — STANDOFF 16 → 28 (no connector hugs a box side)
 
 User-confirmed violation: a connector's middle segment runs flush along a box
-side it does not attach to (the original flight_chunk→plume up chunk_site's left
+side it does not attach to (the original alpha→gamma up epsilon's left
 edge). Boxes are HARD obstacles in `astarRoute` — non-attached boxes inflated by
 `STANDOFF`, attached by `ENDPOINT_CLEAR` (2px). The hug sat exactly at the
 STANDOFF floor, so a soft penalty alone could not push it further; the fix is to
@@ -44,13 +44,13 @@ regressions — see verification below.
 
 ## Verification (on the STANDOFF=28 re-render)
 
-- `gap-all.mjs` PASS: horizontal flight_chunk↔observable_site 216.0px, vertical
-  plume↔plume_site 126.3px (targets ≥216 / ≥121).
+- `gap-all.mjs` PASS: horizontal alpha↔delta 216.0px, vertical
+  gamma↔iota 126.3px (targets ≥216 / ≥121).
 - `geom-check.mjs` clean: 0 corners within 12px of an endpoint, global min corner
-  dist 14.5, 0 standoff<16 violations, plume_site nearest 126px.
+  dist 14.5, 0 standoff<16 violations, iota nearest 126px.
 - `hug-scan.mjs`: tightest non-attached hug is now 28px (was 16px).
 - `par-scan.mjs` (plan-011 60px parallel floor): improved from 6 accepted
-  residuals to 2 (39.98px, 51.35px — minor chunk_site-hub cases).
+  residuals to 2 (39.98px, 51.35px — minor epsilon-hub cases).
 - `edge-pairs.mjs`: only 8px hop-arc crossings (by design) and shared-endpoint
   convergences.
 - `vitest run`: 42/42 pass (30 in er-shapes.test.ts).

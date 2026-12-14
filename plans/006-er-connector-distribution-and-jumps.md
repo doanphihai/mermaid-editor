@@ -6,11 +6,11 @@ On `big.mmd` (13 entities, 19 relationships) mermaid's ER output stacks every
 connector on an entity side at the **edge midpoint**, and connectors that cross
 do nothing to show it. Concretely:
 
-- `flight_chunk` bottom edge: 6 connectors all leave from `M733 343` (rel 1,3,5,7,12,15).
-- `flight_line` bottom edge: 4 connectors all leave from `M853 186.75` (rel 0,2,4,11).
-- `deliverable` top: 3 arrive at `L1343 143`; bottom: 3 leave from `M1343 293`.
-- `plume`, `pp_chunk_view`, `chunk_site`, `plume_site`, `deliverable_chunk`,
-  `deliverable_plume` each have 2 connectors stacked at one edge midpoint.
+- `alpha` bottom edge: 6 connectors all leave from `M733 343` (rel 1,3,5,7,12,15).
+- `beta` bottom edge: 4 connectors all leave from `M853 186.75` (rel 0,2,4,11).
+- `kappa` top: 3 arrive at `L1343 143`; bottom: 3 leave from `M1343 293`.
+- `gamma`, `eta`, `epsilon`, `iota`, `lambda`,
+  `mu` each have 2 connectors stacked at one edge midpoint.
 - Many connectors cross (e.g. rel 1 sweeps up across rel 2/4) with no visual cue.
 
 Result: a tangle of overlapping segments at a few points, hard to trace.

@@ -96,7 +96,7 @@ sit exactly on the disk boundary and stay reachable.
 | hops | 3 | 1 |
 | standoff violations | 0 | 0 |
 | corner conflicts (<12px) | 0 | 0 (min 13.5px) |
-| plume_site nearest | 121 px | 121 px |
+| iota nearest | 121 px | 121 px |
 
 The remaining 12 crossings are mostly endpoint-adjacent (endDist ~1.5–8px on one
 side) near fixed attachment stubs — removing them costs more than the penalty

@@ -2,13 +2,13 @@
 
 ## Complaints (from the user, on the plan-019 output)
 
-1. **`chunk_site` ↔ `observable_site` crossing is avoidable.** The two
+1. **`epsilon` ↔ `delta` crossing is avoidable.** The two
    connectors crossing there share no forced geometry; the side assignment just
    landed badly.
-2. **A weird turn overlaps `chunk_site`'s top side.** `_7`
-   (flight_chunk → chunk_site) entered through the top and jogged along it.
-3. **`deliverable` → `deliverable_view` should enter the top, not the right.**
-   `_17` entered deliverable_view's right side with a Z-jog.
+2. **A weird turn overlaps `epsilon`'s top side.** `_7`
+   (alpha → epsilon) entered through the top and jogged along it.
+3. **`kappa` → `nu` should enter the top, not the right.**
+   `_17` entered nu's right side with a Z-jog.
 
 Baseline after plan 019: **13 crossings** (all hop-arced), one sub-floor
 parallel run (`_11` vertical at x=1960.044 vs `_15` at x=1903.559 → 56.49 px
@@ -32,7 +32,7 @@ CORNER_RADIUS + 2 = 10) so it never sits on a rounded corner; an out-of-range
 partner falls back to the midpoint. Multi-connector sides keep the
 `distributeOffsets` fan unchanged.
 
-Result: `_17` drops straight into deliverable_view's top at x=1430.129 with 0
+Result: `_17` drops straight into nu's top at x=1430.129 with 0
 real corners. Complaint 3 resolved.
 
 ### 2. `refineSides` rip-up (fixes complaint 2, crossings 13 → 7)
@@ -46,7 +46,7 @@ tries, for each edge and each endpoint, every alternative side (keeping
 other edges' polylines, and accept the flip only when `routeCost` improves.
 The real router is the side search; the proxy search is only the seed.
 
-Result: crossings 13 → 7; `_7` enters chunk_site's **right** side at
+Result: crossings 13 → 7; `_7` enters epsilon's **right** side at
 y=2544.273 (complaint 2 fixed).
 
 ### 3. XMIN crossing-minimisation sweep (crossings 7 → 2, fixes complaint 1)
@@ -118,7 +118,7 @@ Implemented and verified. Crossings **13 → 7 → 2** (2 hop arcs), all three
 complaints resolved:
 
 - complaint 1: `_8`×`_10` crossing gone (XMIN sweep).
-- complaint 2: `_7` enters chunk_site's right side at y=2544.273 (refineSides).
+- complaint 2: `_7` enters epsilon's right side at y=2544.273 (refineSides).
 - complaint 3: `_17` straight top entry at x=1430.129, 0 corners (fanOffsets
   alignment).
 
@@ -146,7 +146,7 @@ Mono"')` await in `tools/elk-full-page.ts` — the font loads lazily with
 Real font metrics changed the layout and exposed a regression: crossings 2 → 3
 and par 0 → 2. Root cause: `_11`'s vertical (x=1808.297) is trapped in a
 corridor between `_12` (x=1779.219) and `_15` (x=1854.971), with `_5`
-(x=1930.724) and the inflated `deliverable` / `pp_chunk_view` walls around it.
+(x=1930.724) and the inflated `kappa` / `eta` walls around it.
 
 ### `nudgeParallel`: slide + mirror + partner fallback, gated by `edgeParClear`
 
@@ -183,7 +183,7 @@ were box-capped). `nudgeParallel` gained, in order:
   **corridor-infeasible** for segment nudges; reaching 0 would need cascading
   box/route changes.
 - cross-count: **3** (all hop-arced): `_5`×`_11`, `_11`×`_15`, and the new
-  `_10`×`_18` (observable_site→plume_site vertical x=379.148 bridged by a hop
+  `_10`×`_18` (delta→iota vertical x=379.148 bridged by a hop
   arc on `_18`'s horizontal at y=3673.75). All three are designed bridges, not
   raw overlaps, and below the Miro reference's 9.
 - Suite: **113 tests / 9 files** green; `tsc --noEmit`, `vite build` clean.
@@ -191,15 +191,15 @@ were box-capped). `nudgeParallel` gained, in order:
 ### `_10`×`_18` crossing — side-flip local optimum (experiment, rejected)
 
 The post-font `_10`×`_18` crossing is the only one not present pre-font, so it
-was worth one more attempt. Hypothesis: flip `_18`'s e0 (plume side) from
-`bottom` to `left` so its final horizontal enters `deliverable_plume` at
+was worth one more attempt. Hypothesis: flip `_18`'s e0 (gamma side) from
+`bottom` to `left` so its final horizontal enters `mu` at
 y≈3895, below `_10`'s vertical end (y=3822.875), removing the crossing.
 
 Tested by forcing `arranged[18][0].side = "left"` before fan-out and
 re-rendering. Result: crossings **3 → 4**. The `_10`×`_18` crossing is indeed
 removed, but the left-exit route sweeps across `_13`'s corridor and introduces
-a new `_7`×`_13` crossing (flight_chunk→chunk_site × observable_site→
-deliverable); par unchanged at 1. Net regression, so the flip is rejected.
+a new `_7`×`_13` crossing (alpha→epsilon × delta→
+kappa); par unchanged at 1. Net regression, so the flip is rejected.
 
 This matches the XMIN sweep's own verdict: it already tried all four sides for
 both `_10` (i10 flipped bottom→left, top→right, right→top across passes) and

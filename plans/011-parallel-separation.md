@@ -1,7 +1,7 @@
 # Plan 011 — Parallel-connector separation floor (60 px)
 
-User report (sent three times, then clarified): *"The connector plume + chunk_site
-and flight_chunk + observable_site has a small part run parallel but the minimum
+User report (sent three times, then clarified): *"The connector gamma + epsilon
+and alpha + delta has a small part run parallel but the minimum
 distance violates the rule."* Clarified target: **detect all connections; whenever
 two connectors run parallel they must keep a minimum distance — make it a 60 px
 floor first.**
@@ -60,18 +60,18 @@ noise not worth it while the 47.38 px pair stays pinned regardless.
 
 ## Known limitation — the pinned 47.38 px pair
 
-`flight_chunk↔deliverable` (_12) ↔ `flight_chunk↔deliverable_chunk` (_15): two
+`alpha↔kappa` (_12) ↔ `alpha↔lambda` (_15): two
 vertical descents at x = 1479.16 and x = 1431.78, 773 px of overlap, 47.38 px
 apart. Pinned at 6.0, 8.0 **and** 10.0 — both edges leave the same source entity
-(`flight_chunk`) and the corridor between them is already tight, so no penalty
+(`alpha`) and the corridor between them is already tight, so no penalty
 pushes them to 60 px without moving entities. Accepted as the practical floor.
 
 Remaining < 60 px pairs at PAR_PEN = 6.0: 47.38, 51.00 ×3 (one with 1 px overlap =
 noise), 52.97, 56.34, 57.88. All are either pinned or borderline.
 
-## Trade-off — plume↔flight_line corners
+## Trade-off — gamma↔beta corners
 
-The distance-dominated formula also changed `flight_line→plume` from the plan-010
+The distance-dominated formula also changed `beta→gamma` from the plan-010
 2-corner path to a **4-corner** zigzag (down→left→down→left→down). It is stable
 across PAR_PEN 6.0–10.0, so it is the formula's choice, not the penalty value. The
 router splits the long horizontal traverse into two to keep parallel clearance.

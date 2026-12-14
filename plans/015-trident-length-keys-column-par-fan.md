@@ -47,8 +47,8 @@ Per entity:
 `alignEntities` (the next pass) re-snaps the resulting centre shift, so columns
 stay aligned across entities.
 
-Verified via `col-dump3`: flight_chunk's keys column shrank 302 → 42.6px, box
-681.8 → 422.4px, keys text re-anchored with a 12.5px left margin; plume_site and
+Verified via `col-dump3`: alpha's keys column shrank 302 → 42.6px, box
+681.8 → 422.4px, keys text re-anchored with a 12.5px left margin; iota and
 the deliverable_* entities were already tight and were skipped.
 
 Two regex gotchas fixed while writing the pass: the keys label regex must use
@@ -59,7 +59,7 @@ escaped as `\)` or tsc raises TS1508.
 ## 3. Adaptive `distributeOffsets` — the par-scan regression fix
 
 The keys-column shrink regressed the plan-011 parallel-separation floor from 2
-residuals to 7. Root cause: `optimizeKeysColumn` narrowed flight_chunk's box to
+residuals to 7. Root cause: `optimizeKeysColumn` narrowed alpha's box to
 422.4px, and its 6 outgoing edges all attach to the bottom side. The default
 fan (`SIDE_INSET_FRACTION = 0.25`) gave inset = 105.6, span = 211.2, step =
 211.2/5 = **42.24px** — exactly the observed violation. The fix belongs in
@@ -74,7 +74,7 @@ maxInset = (sideLen - (n - 1) * PARALLEL_MIN) / 2
 if (inset > maxInset) inset = Math.max(cornerFloor, maxInset)
 ```
 
-flight_chunk's bottom now fans at exactly 60px spacing (exit x: 1464.72 /
+alpha's bottom now fans at exactly 60px spacing (exit x: 1464.72 /
 1524.72 / 1584.72 / … / 1764.72), so the parallel runs they seed meet the floor
 by construction.
 
@@ -83,16 +83,16 @@ by construction.
 With the adaptive fan in place, `PAR_PEN` was re-tuned:
 
 - adaptive fan + `PAR_PEN = 6.0` → 8 violations (the wide fan moved crowding onto
-  horizontal runs: chunk_wind y=2402.9 vs chunk_site y=2435.4 = 32.45px).
+  horizontal runs: theta y=2402.9 vs epsilon y=2435.4 = 32.45px).
 - adaptive fan + `PAR_PEN = 12.0` → 2 residuals (a 37.55px overlap-2px sliver and
-  the 57.33px chunk_site case) = baseline level.
+  the 57.33px epsilon case) = baseline level.
 
 `PAR_PEN` is set to **12.0**. The two residuals are the pre-existing
-chunk_site-hub case and a 2px-overlap sliver; both are accepted as baseline.
+epsilon-hub case and a 2px-overlap sliver; both are accepted as baseline.
 
-Trade-off kept: the plume↔flight_line edge is a 4-corner zigzag under the
+Trade-off kept: the gamma↔beta edge is a 4-corner zigzag under the
 distance-dominated `parallelPen` formula (4 corners beats the original 5–6).
-Edge id `id_entity-flight_line-1_entity-plume-2_2`.
+Edge id `id_entity-beta-1_entity-gamma-2_2`.
 
 ## Verification
 
@@ -121,9 +121,9 @@ Bug: after `optimizeKeysColumn` shrank an entity's right edge, the alternating
 `row-rect-odd`/`row-rect-even` attribute-row stripes kept mermaid's native
 full-box width, so they bled past the new right edge and left the keys column
 uncovered. `rowrect-scan.mjs` on `tools/elk-p12b.svg` showed negative
-`rightGap` on every shrunk entity (flight_chunk -131.95, plume/observable_site
--114.36, flight_line/chunk_site/deliverable -79.17, pp_line_view/pp_chunk_view/
-chunk_wind -52.78).
+`rightGap` on every shrunk entity (alpha -131.95, gamma/delta
+-114.36, beta/epsilon/kappa -79.17, zeta/eta/
+theta -52.78).
 
 Root cause: mermaid's `erBox` draws every attribute-row stripe with the SAME x
 and width as the box (`rc.rectangle(x, .., w, ..)`), so stripes natively span
@@ -134,8 +134,8 @@ group's two paths (invisible fill + visible stroke) to a straight rectangle at
 the new box x-range, keeping each row's own y-band. Wired into:
 
 - `fixEntityBoxes` (after the divider re-span) with `[nx0, nx1]` — also
-  fixes the pre-existing `-4.5` residual on plume_site/deliverable_chunk/
-  deliverable_plume, where the box was shrunk below mermaid's native width.
+  fixes the pre-existing `-4.5` residual on iota/lambda/
+  mu, where the box was shrunk below mermaid's native width.
 - `optimizeKeysColumn` step 5 with `[x0, newBoxR]` — replaces the inline
   version.
 
@@ -159,7 +159,7 @@ holds TWO paths: the visible stroke at the correct x plus an invisible rough.js
 fill (`stroke="none"`) left at mermaid's NATIVE x. The `classDef core` override
 (`stroke:#2e7d32 !important`) strokes the fill too, so a fill left at the native
 x draws as a PHANTOM column divider inside the (differently-sized) box —
-flight_chunk's fills sat at native x=-38.89 (splitting the type column into a
+alpha's fills sat at native x=-38.89 (splitting the type column into a
 4th column) and x=170.84 (outside the box). The old re-span code in both
 `fixEntityBoxes` and `optimizeKeysColumn` skipped `stroke="none"` paths.
 

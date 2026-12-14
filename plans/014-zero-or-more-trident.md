@@ -6,10 +6,10 @@ Two defects in mermaid's native zeroOrMore (`--o{`) marker, reported by the user
    shape but it looks nothing like that."* Mermaid's zeroOrMore is a lens/eye
    (`M21,18 Q39,0 57,18 Q39,36 21,18`) plus a **detached** circle — not the
    three-prong crow's foot the reference renders show.
-2. **Anchoring at plume_site** — *"the link doesn't reach the circle `o` but go
+2. **Anchoring at iota** — *"the link doesn't reach the circle `o` but go
    under it and go through triden part."* The native glyph is 57 units wide with
    `refX` at the lens tip, so its circle trails ~36px back along the line. The
-   plume→plume_site edge's final straight stub is only ~9.3px (the CORNER_RADIUS=8
+   gamma→iota edge's final straight stub is only ~9.3px (the CORNER_RADIUS=8
    Q-arc eats into it), so the marker's backward extension overshoots the line and
    the line never reaches the circle. Compounding it, mermaid's global
    `.marker{fill:none!important}` makes the circle hollow, so the line shows
@@ -53,7 +53,7 @@ are strokes and stay unfilled via the existing `.marker` rule.
 
 ## Trade-off
 
-The plume_site final stub is ~9.3px vs the 18px marker, so the marker overshoots
+The iota final stub is ~9.3px vs the 18px marker, so the marker overshoots
 the turn by ~9px and the circle slightly straddles the corner arc. Acceptable —
 the line still reaches/enters the circle (opaque white disc) and the trident sits
 ahead of it toward the entity.
@@ -63,8 +63,8 @@ ahead of it toward the entity.
 - Marker defs confirmed: `zeroOrMoreEnd` refX=18, 18×18 viewBox, circle cx=7
   r=6 fill=#ffffff, trident `M13,9 L18,9 M13,9 L18,4 M13,9 L18,14`;
   `zeroOrMoreStart` refX=0, circle cx=11, trident `M5,9 L0,9 M5,9 L0,4 M5,9 L0,14`.
-- plume→plume_site edge (`id_entity-plume-2_entity-plume_site-8_9`) still ends at
-  (90.991, 3766.75) on plume_site's top border; marker-end=zeroOrMoreEnd.
+- gamma→iota edge (`id_entity-gamma-2_entity-iota-8_9`) still ends at
+  (90.991, 3766.75) on iota's top border; marker-end=zeroOrMoreEnd.
 - Geometry suite unchanged from the plan-013 baseline: `gap-all.mjs` PASS
   (216.0 / 126.3px), `geom-check.mjs` clean, `hug-scan.mjs` tightest 28px,
   `par-scan.mjs` 2 accepted residuals, `edge-pairs.mjs` only 8px hop-arc crossings.

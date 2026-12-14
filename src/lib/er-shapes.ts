@@ -93,8 +93,8 @@ const VIEWBOX_PADDING = 8;
 /// box. The two boxes a connector DOES attach to are expanded by only
 /// `ENDPOINT_CLEAR`, because the line must land on their border.
 /// Raised 16 -> 28 (plans/013): at 16 a connector could still "hug" a box side
-/// (run flush along it at the standoff floor), e.g. flight_chunk->plume up
-/// chunk_site's left edge. 28 keeps a visible gap so no line reads as attached
+/// (run flush along it at the standoff floor), e.g. alpha->gamma up
+/// epsilon's left edge. 28 keeps a visible gap so no line reads as attached
 /// to a box it does not connect to.
 const STANDOFF = 28;
 
@@ -105,7 +105,7 @@ const ENDPOINT_CLEAR = 2;
 
 /// Cost added per direction change in the router, so routes prefer few elbows.
 /// Raised to 80 (plans/011) so corner count dominates the straight-line bias
-/// term: the plume↔flight_line staircase (6 corners hugging the diagonal) loses
+/// term: the gamma↔beta staircase (6 corners hugging the diagonal) loses
 /// to the 2-corner elbow once corners cost more than the diagonal detour saves.
 const TURN_PENALTY = 80;
 
@@ -206,8 +206,8 @@ function ensureHashScratch(nCells: number, nSegs: number): void {
 /// rendered geometry; this pass nudges them apart along the axis of least
 /// penetration until the axis-specific gap is met. The targets are the distances
 /// the user called out as the reference: the vertical gap equals the current
-/// `plume`↔`plume_site` separation (121px) and the horizontal gap equals the
-/// current `flight_chunk`↔`observable_site` separation (216px).
+/// `gamma`↔`iota` separation (121px) and the horizontal gap equals the
+/// current `alpha`↔`delta` separation (216px).
 const GAP_X = 216;
 const GAP_Y = 121;
 
@@ -225,7 +225,7 @@ const SEPARATE_PASSES = 60;
 /// entity box while opening a connector corridor. This is the "do not overuse
 /// it" guard from plans/007: entities nudge, they never migrate. A box that
 /// hits its cap is left alone and its residual violation is left to the router.
-/// Tightened from 160 to 96 after `plume_site` was observed drifting too far
+/// Tightened from 160 to 96 after `iota` was observed drifting too far
 /// from the rest of the diagram under the looser budget.
 const MAX_NUDGE = 96;
 
@@ -277,7 +277,7 @@ const NEAR_PEN = 0.15;
 /// the same axis whose projections overlap pay `PAR_PEN` per px of overlap,
 /// scaled by how far inside the `PARALLEL_MIN` band they sit. Strong enough that
 /// rip-up & reroute pushes a too-close pair out to the floor instead of letting
-/// short parallel runs stack up (the old 1.5px plume/chunk_site pair). Weighted
+/// short parallel runs stack up (the old 1.5px gamma/epsilon pair). Weighted
 /// above TURN_PENALTY so separating a too-close pair always beats adding an
 /// elbow: a 48px-overlap pair sitting 18px inside the band pays ~32·PAR_PEN,
 /// which at 6.0 (~200) dwarfs the 80-cost of a bend and any plausible detour.
@@ -323,8 +323,8 @@ const ARRANGE_PASSES = 6;
 /// Cap on real-router-guided side rip-up passes (plans/020). After `rearrangeSides`
 /// locks the sides with its blind proxy, each endpoint's side is re-tried against
 /// the REAL A* router and the fan offsets; a flip is kept only when the real
-/// `routeCost` drops. This repairs proxy mispredictions (e.g. observable_site->
-/// chunk_site never taking its crossing-free left exit, complaint 1). Each pass
+/// `routeCost` drops. This repairs proxy mispredictions (e.g. delta->
+/// epsilon never taking its crossing-free left exit, complaint 1). Each pass
 /// accepts only strict improvements, so it is monotone and converges.
 const SIDE_RIPUP_PASSES = 8;
 
@@ -554,7 +554,7 @@ function distributeOffsets(n: number, sideLen: number): number[] {
   // Keep adjacent attachment points at least PARALLEL_MIN apart so the parallel
   // runs they seed meet the separation floor (plans/011). The default fan can be
   // tighter than the floor when many connectors share one side of a narrow box
-  // (e.g. six edges off flight_chunk's bottom). Shrink the corner inset only as
+  // (e.g. six edges off alpha's bottom). Shrink the corner inset only as
   // far as needed, never below the corner-clearance floor.
   const maxInset = (sideLen - (n - 1) * PARALLEL_MIN) / 2;
   if (inset > maxInset) inset = Math.max(cornerFloor, maxInset);
@@ -1409,7 +1409,7 @@ function fixEntityBoxes(svg: string): string {
 ///
 /// mermaid lays the keys column out content-agnostic and CENTRES the keys text
 /// in it, so on wide entities the column is hundreds of px wide with the text
-/// floating mid-column and no margin (flight_chunk: a 302px column around an
+/// floating mid-column and no margin (alpha: a 302px column around an
 /// 18px "PK"). This pass, run right after `fixEntityBoxes` (which has already
 /// cleaned the dividers to straight lines), recomputes the keys column as
 /// `keysTextWidth + 2*KEYS_MARGIN` and removes the excess from the RIGHT of the
@@ -1577,7 +1577,7 @@ function alignEntities(svg: string): string {
 ///
 /// dagre positions boxes from estimated sizes and `fixEntityBoxes` can grow a
 /// box downward, so on the *real* rendered geometry two boxes can still overlap
-/// (seen live on `big`: plume over deliverable_plume). This pass reads each
+/// (seen live on `big`: gamma over mu). This pass reads each
 /// node group's actual translate + local box, and while any pair is closer than
 /// its axis gap (`GAP_X`/`GAP_Y`), pushes the pair apart along the axis of least
 /// penetration (half the shift to each box, so neither runs away). Moving the
@@ -1882,7 +1882,7 @@ export function fanOffsets(
       // A lone connector on this side should aim straight at its counterpart, not
       // at the box centre: `distributeOffsets(1, …)` returns the midpoint, which
       // forces a Z-jog whenever the partner's cross coordinate differs (plans/020,
-      // complaint 3 — deliverable->deliverable_view jogged off-centre and then ran
+      // complaint 3 — kappa->nu jogged off-centre and then ran
       // parallel to a neighbour). Align to the counterpart's cross coordinate when
       // it lies on this side, clamped clear of the rounded corners; otherwise fall
       // back to the midpoint so an out-of-range partner cannot pull the anchor onto
@@ -2089,11 +2089,11 @@ function refineRoutes(polys: Pt[][], routeOne: (i: number, obstacles: Pt[][]) =>
 ///
 /// The Miro reference (`notes/big-er-core.svg`) groups entities by relatively
 /// the same vertical level and aligns each group by its bottom (or top) side,
-/// which keeps the connector fans tidy: pp_line_view / observable_site /
-/// flight_chunk share a bottom edge, pp_chunk_view / chunk_wind / plume share a
-/// top edge, and deliverable_chunk / deliverable_plume / deliverable_view share
-/// a top edge; flight_line stands alone and chunk_site / plume_site /
-/// deliverable are free. (The reference names the last group's first two
+/// which keeps the connector fans tidy: zeta / delta /
+/// alpha share a bottom edge, eta / theta / gamma share a
+/// top edge, and lambda / mu / nu share
+/// a top edge; beta stands alone and epsilon / iota /
+/// kappa are free. (The reference names the last group's first two
 /// entities `deliverable_chunk_site` / `deliverable_plume_site`; the current
 /// diagram uses the shorter names — see plans/019.)
 ///
@@ -2107,9 +2107,9 @@ function refineRoutes(polys: Pt[][], routeOne: (i: number, obstacles: Pt[][]) =>
 type GroupRule = { names: string[]; align: "bottom" | "top" };
 
 const GROUP_RULES: GroupRule[] = [
-  { names: ["pp_line_view", "observable_site", "flight_chunk"], align: "bottom" },
-  { names: ["pp_chunk_view", "chunk_wind", "plume"], align: "top" },
-  { names: ["deliverable_chunk", "deliverable_plume", "deliverable_view"], align: "top" },
+  { names: ["zeta", "delta", "alpha"], align: "bottom" },
+  { names: ["eta", "theta", "gamma"], align: "top" },
+  { names: ["lambda", "mu", "nu"], align: "top" },
 ];
 
 export function groupEntities(svg: string): string {
@@ -2674,8 +2674,8 @@ function routeRelationships(svg: string): string {
 
   // Real-router-guided side rip-up (plans/020): rearrangeSides locks the sides
   // with a blind elbow proxy, which can converge to an assignment the real A*
-  // router renders worse (e.g. observable_site->chunk_site kept a bottom exit
-  // that crossed observable_site->plume_site instead of its crossing-free left
+  // router renders worse (e.g. delta->epsilon kept a bottom exit
+  // that crossed delta->iota instead of its crossing-free left
   // exit, complaint 1). Re-try each endpoint's side against the REAL router and
   // the re-derived fan offsets, keeping a flip only when the real `routeCost`
   // drops. Each pass accepts only strict improvements, so it is monotone and
@@ -2748,8 +2748,8 @@ function routeRelationships(svg: string): string {
   // Crossing-minimisation rip-up (plans/020): `routeCost` weights length and
   // bends above crossings, so the rip-up above can reject a side flip that
   // removes one crossing but adds length even when the crossing count drops
-  // (e.g. observable_site->plume_site kept a bottom exit crossing
-  // observable_site->chunk_site because its crossing-free left exit was
+  // (e.g. delta->iota kept a bottom exit crossing
+  // delta->epsilon because its crossing-free left exit was
   // longer). This pass therefore flips an endpoint's side only when the REAL
   // crossing count strictly decreases, ties broken by `routeCost`, re-routing
   // with the real A* router against the other edges' current polylines. A

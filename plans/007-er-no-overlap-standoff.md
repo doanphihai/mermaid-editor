@@ -117,13 +117,13 @@ the final boxes afterwards, so fans and label positions stay correct.
 - Headless `big`: no box-box overlaps; pad=16 STANDOFF violations reduced and
   the remaining ones are residual cases the A* router/fallback absorbs.
 - Live `big` (CDP, real text measurement): **0** pad=16 violations and no
-  box-box overlaps — `plume`/`deliverable_plume` overlap resolved.
+  box-box overlaps — `gamma`/`mu` overlap resolved.
 - `npx vitest run` 33/33, `cargo test --lib` 7/7, `npm run build` ✓.
 
 ## Addendum: strip per-attribute notes from the source
 
 Decision: notes (the trailing `"..."` comment on an attribute line, e.g.
-`text chunk_id PK "line#chunk"`) are documentation, not schema, and they widen
+`text chunk_key PK "line#chunk"`) are documentation, not schema, and they widen
 every row they attach to. `stripErNotes` (src/lib/er-shapes.ts) removes them
 from the SOURCE before mermaid renders, so boxes stay tight and note text never
 appears. It only touches attribute lines (`type name …`) inside entity blocks,
@@ -155,9 +155,9 @@ Four user-reported defects, each fixed in `src/lib/er-shapes.ts`:
    ordered type | name | keys | comment with constant per-entity x. Fix:
    `swapTypeKeysInEntity` + `reorderAttributeColumns` (first pipeline pass)
    swap the type↔keys x values, preserving the x set so dividers/box geometry
-   are untouched. Live `plume_site`: keys −95.4 < name −41.0 < type 53.8.
-4. **`plume_site` over-moved by corridor clearing.** `MAX_NUDGE` 160→96 so a
-   box cannot drift as far; live `plume_site` now sits 1037px from its nearest
+   are untouched. Live `iota`: keys −95.4 < name −41.0 < type 53.8.
+4. **`iota` over-moved by corridor clearing.** `MAX_NUDGE` 160→96 so a
+   box cannot drift as far; live `iota` now sits 1037px from its nearest
    neighbour instead of migrating away from the cluster.
 
 ## Verification (polish)
@@ -168,8 +168,8 @@ Four user-reported defects, each fixed in `src/lib/er-shapes.ts`:
   - **0** real direction-change corners within 12px of an endpoint; global min
     corner-to-endpoint distance 15.2px (was 8.0/16.0) — elbows clear the markers.
   - **0** Euclidean standoff violations < 15.5px from any non-endpoint box.
-  - `plume_site` nearest neighbour 1037px — no longer over-moved.
-  - Head raster (zeroOrMoreEnd at plume top edge): tip on the box edge, glyph
+  - `iota` nearest neighbour 1037px — no longer over-moved.
+  - Head raster (zeroOrMoreEnd at gamma top edge): tip on the box edge, glyph
     fanning backward along the line, no overshoot into the box.
 - Note: `verify-overlap.mjs` still reports 5 "pad=16" hits on live `big`; these
   are corner artefacts of its rectangle `inBox` test — each point is inside the
@@ -197,11 +197,11 @@ stripped at source by `stripErNotes`), so boxes carried dead width on the right.
    nothing is clipped. This replaces the old grow-to-native-width behaviour.
 
 **Result (live `big`, real Edge geometry).** All 13 entities' `type` column fits
-(e.g. `flight_chunk` `geography_polygon` = 137px inside boxR 304); comment
+(e.g. `alpha` `geom_poly` = 137px inside boxR 304); comment
 labels gone (0 per group); boxes hug content. Geometry stays clean:
 
 - `geom-check.mjs`: **0** corners within 12px of an endpoint (min 15.2px),
-  **0** standoff < 16 violations, `plume_site` nearest 1024px.
+  **0** standoff < 16 violations, `iota` nearest 1024px.
 - `verify-overlap.mjs`: 45 hits, all pad=2 endpoint touches / pad=16 corner
   artefacts — no real box-box overlaps.
 - `npx vitest run` 42/42 (30 in `er-shapes.test.ts`, incl. new

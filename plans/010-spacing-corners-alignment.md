@@ -10,8 +10,8 @@ Measured on the current `tools/elk-full.svg`:
 
 | pair | horizontal gap | vertical gap |
 |---|---|---|
-| `plume` ↔ `plume_site` | 0 px | **121 px** |
-| `flight_chunk` ↔ `observable_site` | **216 px** | 0 px |
+| `gamma` ↔ `iota` | 0 px | **121 px** |
+| `alpha` ↔ `delta` | **216 px** | 0 px |
 
 The user wants these to become the global minimums:
 

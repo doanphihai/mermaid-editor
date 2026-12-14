@@ -3,13 +3,13 @@
 ## Problem
 
 In `test_diagrams/big.mermaid`, the connector
-`id_entity-flight_line-1_entity-deliverable-9_11` ("has") did not touch
-`deliverable`: its endpoint floated in space, 72.2 px past the box's right corner.
+`id_entity-beta-1_entity-kappa-9_11` ("has") did not touch
+`kappa`: its endpoint floated in space, 72.2 px past the box's right corner.
 
 Measured from the headless render (`tools/big.svg`):
 
 - edge `_11` ended at `(1763.466, 3037.338)`;
-- `deliverable#9`'s top edge spans x ∈ [1361.547, 1691.266] at y = 3037.338;
+- `kappa#9`'s top edge spans x ∈ [1361.547, 1691.266] at y = 3037.338;
 - the fan anchor for that side is x = 1608.8 (1361.5 + 247.3).
 
 `routeOne` always terminates at the fan anchor `sidePoint(bb, side, fanOffset)`,
@@ -44,7 +44,7 @@ Anchor runs are pinned. In `nudgeParallel` (src/lib/er-shapes.ts, ~line 2427):
 For i11/j12: i11's anchor run (seg5) is pinned; j12's blocking run at x = 1587.84
 is interior, so the partner-move fallback resolves the pair. Verified in the
 headless render: edge `_11` now ends at `(1608.836, 3037.338)` — on
-`deliverable`'s top edge, at the fan anchor.
+`kappa`'s top edge, at the fan anchor.
 
 ## Known residual
 
