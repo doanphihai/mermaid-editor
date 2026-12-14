@@ -126,6 +126,11 @@ const GRID_EPS = 0.01;
 const BIG_GRID_CELLS = 40000;
 const HEURISTIC_WEIGHT = 2.0;
 const MAX_EXPANSIONS = 30000;
+// plans/032: diagram-scale expansion cap. Huge diagrams route on ~19k-cell
+// grids (below BIG_GRID_CELLS), so the grid-size cap never binds; the greedy
+// router still gets a tighter cap so a pathological search falls back to the
+// blind elbow instead of burning thousands of pops.
+const MAX_EXPANSIONS_BIG = 8000;
 // plans/023: above this many relationships the router sweeps (refine / side
 // rip-up / xmin / parfix) run with reduced pass counts — each pass re-routes
 // every edge, so cost grows as O(E²) per pass and O(E³) overall; halving the
@@ -622,7 +627,8 @@ function astarRoute(
   e: Pt,
   rects: Rect[],
   obstacles: Pt[][] = [],
-  keepOut: { c: Pt; r: number }[] = []
+  keepOut: { c: Pt; r: number }[] = [],
+  greedy = false
 ): Pt[] | null {
   ASTAR_CALLS++;
   const xs = new Set<number>([s[0], e[0]]);
@@ -735,8 +741,10 @@ function astarRoute(
   // plans/022: on large grids the heuristic is weighted so the search runs
   // greedy — far fewer expansions, slightly suboptimal routes that the
   // refine/rip-up passes still improve. Small grids keep the admissible
-  // heuristic, so their routes stay bit-identical.
-  const hWeight = big ? HEURISTIC_WEIGHT : 1;
+  // heuristic, so their routes stay bit-identical. plans/032: `greedy`
+  // (diagram-scale) extends the weighted heuristic to the ~19k-cell grids a
+  // huge diagram routes on, which sit below BIG_GRID_CELLS and so never saw it.
+  const hWeight = big || greedy ? HEURISTIC_WEIGHT : 1;
   const h = (ix: number, iy: number) =>
     hWeight * (Math.abs(X[ix] - e[0]) + Math.abs(Y[iy] - e[1]));
 
@@ -893,7 +901,8 @@ function astarRoute(
   while (heap.length) {
     // plans/022: expansion cap for large grids — a pathological search becomes
     // the caller's blind-elbow fallback instead of a multi-second hang.
-    if (big && ++pops > MAX_EXPANSIONS) return null;
+    // plans/032: greedy (diagram-scale) calls use the tighter MAX_EXPANSIONS_BIG.
+    if ((big || greedy) && ++pops > (big ? MAX_EXPANSIONS : MAX_EXPANSIONS_BIG)) return null;
     // Lowest-f open state (tie: lower h, then smaller index) — heapPop.
     ASTAR_POPS++;
     const u = heapPop();
@@ -2657,10 +2666,12 @@ function routeRelationships(svg: string): string {
     // corners within 12px of an endpoint), not the full stub, so the router keeps
     // freedom near the attachment without letting an elbow land in the marker.
     const ko = Math.min(stub, KEEP_OUT);
+    // plans/032: diagram-scale greedy router (weighted heuristic + tighter
+    // expansion cap) for huge diagrams; small fixtures keep the admissible one.
     const mid = astarRoute(s2, e2, rects, obstacles, [
       { c: s, r: ko },
       { c: e, r: ko },
-    ]);
+    ], big);
     return mid
       ? simplifyPoly([s, s2, ...mid.slice(1, -1), e2, e])
       : routeEdges(s, e, vertical);
@@ -2707,6 +2718,18 @@ function routeRelationships(svg: string): string {
             : end === 0 && fromAbove
               ? SIDE_PREF_PEN * sourceSideRank(side, true)
               : 0;
+        // plans/032 R3: at diagram scale the rip-up only tries the top-3 ranked
+        // sides (<=2 alternatives) for an end that carries a preference, and
+        // skips a preference-free source end entirely (its flips are
+        // preference-neutral and rarely win). Small fixtures keep all four.
+        const prefOrder =
+          end === 1
+            ? targetSideOrder(fromLeft, fromAbove)
+            : fromAbove
+              ? sourceSideOrder(true)
+              : null;
+        if (big && end === 0 && !prefOrder) continue;
+        const altSides = big && prefOrder ? prefOrder.slice(0, 3) : ALL_SIDES;
         const obs = polys.filter((_, j) => j !== i && _.length);
         const curCost = routeCost(polys[i], obs);
         let bestSide = cur.side;
@@ -2715,7 +2738,7 @@ function routeRelationships(svg: string): string {
           const cp = routeCostParts(polys[i], obs);
           ripLog.push(`RIPUP TRY i${i} e${end} ${rels[i].ids.join(">")} cur=${cur.side} curCost=${curCost.toFixed(1)} pref=${prefOf(cur.side).toFixed(0)} fromLeft=${fromLeft} len=${cp.len.toFixed(0)} bends=${cp.bends} cross=${cp.cross} endOn=${cp.endOn} ov=${cp.overlap.toFixed(0)} par=${cp.par.toFixed(0)} poly=${polys[i].map((p) => `(${p[0].toFixed(0)},${p[1].toFixed(0)})`).join("")}`);
         }
-        for (const alt of ALL_SIDES) {
+        for (const alt of altSides) {
           if (alt === cur.side) continue;
           arranged[i][end] = { side: alt, cross: cur.cross };
           offs = fanOffsets(boxes, rels, arranged);
@@ -2782,11 +2805,21 @@ function routeRelationships(svg: string): string {
               : end === 0 && fromAbove
                 ? SIDE_PREF_PEN * sourceSideRank(side, true)
                 : 0;
+          // plans/032 R3: same preference-ranked alternative budget as the
+          // rip-up above (top-3 ranked sides; preference-free source ends skip).
+          const prefOrder =
+            end === 1
+              ? targetSideOrder(fromLeft, fromAbove)
+              : fromAbove
+                ? sourceSideOrder(true)
+                : null;
+          if (big && end === 0 && !prefOrder) continue;
+          const altSides = big && prefOrder ? prefOrder.slice(0, 3) : ALL_SIDES;
           const obs = polys.filter((_, j) => j !== i && _.length);
           const curCost = routeCost(polys[i], obs);
           const curCross = crossingsOf(polys, i);
           let bestSide = cur.side, bestCost = curCost + prefOf(cur.side), bestCross = curCross;
-          for (const alt of ALL_SIDES) {
+          for (const alt of altSides) {
             if (alt === cur.side) continue;
             arranged[i][end] = { side: alt, cross: cur.cross };
             offs = fanOffsets(boxes, rels, arranged);
@@ -2832,7 +2865,9 @@ function routeRelationships(svg: string): string {
   };
   xminSweep(xminPasses);
   refineRoutes(polys, routeOne, refinePasses);
-  xminSweep(xminPasses);
+  // plans/032 R4: the second xmin sweep is small-fixture only; at diagram scale
+  // the first sweep plus the settle refine is the budget.
+  if (!big) xminSweep(xminPasses);
 
   // Fan anchor resync (plans/027): the rip-up and xminSweep passes re-derive
   // `offs` for ALL edges after every candidate flip but re-route only the

@@ -352,6 +352,32 @@ honest consequence — the rejected flips had been saving crossings at large cos
 
 ---
 
+## Huge-diagram router budget (plans/032)
+
+A huge diagram (rels > `BIG_REL_COUNT`) routes on ~19k-cell grids that sit
+*below* `BIG_GRID_CELLS`, so the grid-size greedy flag never bound and the
+router stayed admissible: ~13 A* calls per edge at ~4.6k pops each. The budget
+below is gated by the diagram-scale `big` flag; small fixtures keep the
+admissible router and their routes stay bit-identical.
+
+- **Greedy heuristic at diagram scale.** `astarRoute` takes a `greedy`
+  parameter; `routeOne` passes the diagram-scale `big` flag. Greedy calls use
+  `HEURISTIC_WEIGHT = 2.0` even on sub-`BIG_GRID_CELLS` grids.
+- **Expansion cap at diagram scale.** Greedy calls stop at
+  `MAX_EXPANSIONS_BIG = 8000` pops and fall back to the caller's blind elbow.
+- **Preference-ranked side alternatives.** The side rip-up and `xminSweep`
+  try only the top-3 ranked sides (`targetSideOrder` / `sourceSideOrder`) for
+  an end that carries a side preference; a source end with no preference (not
+  above its target) is skipped at diagram scale — its flips are
+  preference-neutral and rarely win.
+- **Single xmin sweep at diagram scale.** `xminSweep` runs once, then one
+  `refineRoutes` settle pass; the second sweep is small-fixture only.
+
+Effect on huge-sample: A* calls 2109 → 1174, pops 9.6M → 2.1M,
+`routeRelationships` 15.7 s → 4.7 s, whole post-pass 16.0 s → 5.0 s.
+
+---
+
 ## Current measured state (huge-sample test case, post-perf)
 
 - Scale: 68 entities / 90 relationships (`notes/huge-sample.mermaid`, 692 lines).
@@ -365,11 +391,11 @@ honest consequence — the rejected flips had been saving crossings at large cos
   further without cascading box/route changes. The former 0.00px degenerate pair
   (_65/_66, stale fan anchor) is fixed by the resync pass — i65 re-routed, drift
   192.4px, crossings 4→3. `par-scan` is informational (always exits 0).
-- Render wall time: **~10.1s** headless (virtual-time-budget=600000), of which
-  ~3s is mermaid.render + ELK and ~7s is `applyErShapeFixes` (routeRelationships
-  ≈ 98% of that). A* counters: ~2100 calls (2083 baseline + 19 resync re-routes)
-  / ~4.15M pops / ~29M cells / ~9M segment tests — deterministic across runs.
+- Render wall time: **~5.0s** headless for the whole post-pass, of which
+  routeRelationships is ~4.7s. A* counters after the plans/032 budget:
+  1174 calls / ~2.1M pops / ~22M cells / ~10.5M segment tests — deterministic
+  across runs. (Before the budget: ~2100 calls / ~9.6M pops / 15.7s.)
 - The app no longer freezes during the render: post-processing runs in a Web
   Worker (`src/lib/er-worker.ts`) with an inline fallback, and the toolbar shows
   a "Rendering…" badge while it runs.
-- Suite: 119 tests / 9 files green; `tsc --noEmit` and `vite build` clean.
+- Suite: 136 tests / 11 files green; `tsc --noEmit` and `vite build` clean.
